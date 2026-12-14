@@ -215,6 +215,48 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Generate release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REUSED: ${{ needs.prepare.outputs.reuse }}
+          DEV_RUN_URL: ${{ needs.prepare.outputs.dev_run_url }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PREV="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" > changelog.md
+
+          {
+            echo "## MT7981 Viettel ${VERSION}"
+            echo
+            echo "Bootloader build for Viettel VHT-32X6V1 and SDMC NR3053."
+            echo
+            echo "The release contains the SP2 (TF-A 20260123) FIP and BL2 images for both boards,"
+            echo "build logs, and \`sha256sums\`. Flash only the image for the matching model."
+            echo "Back up the full flash and Factory partition before updating a bootloader."
+            echo
+            echo "\`bl2-mt7981-ddr3-bga-ram-SP2.bin\` is the RAM-boot BL2 for mtk_uartboot"
+            echo "recovery (MT7981 DDR3 BGA; usable for NR3053). It is not flashed;"
+            echo "load it via UART to boot U-Boot from RAM."
+            echo
+            cat changelog.md
+            echo
+            if [ "${REUSED}" = "true" ]; then
+              echo "Firmware was reused from the [Dev Build](${DEV_RUN_URL}) for commit \`${SHA}\`; only the release metadata was regenerated."
+            else
+              echo "Firmware was rebuilt from the release tag."
+            fi
+          } > release-notes.md
+
       - name: Download release assets
         uses: actions/download-artifact@v8
         with:
@@ -229,21 +271,7 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: MT7981 Viettel ${{ needs.prepare.outputs.version }}
-          generate_release_notes: true
           make_latest: true
           overwrite_files: true
-          body: |
-            ## MT7981 Viettel ${{ needs.prepare.outputs.version }}
-
-            Bootloader build for Viettel VHT-32X6V1 and SDMC NR3053.
-
-            The release contains the SP2 (TF-A 20260123) FIP and BL2 images for both boards,
-            build logs, and `sha256sums`. Flash only the image for the matching model.
-            Back up the full flash and Factory partition before updating a bootloader.
-
-            `bl2-mt7981-ddr3-bga-ram-SP2.bin` is the RAM-boot BL2 for mtk_uartboot
-            recovery (MT7981 DDR3 BGA; usable for NR3053). It is not flashed;
-            load it via UART to boot U-Boot from RAM.
-
-            ${{ needs.prepare.outputs.reuse == 'true' && format('Firmware was reused from the [Dev Build]({0}) for commit `{1}`; only the release metadata was regenerated.', needs.prepare.outputs.dev_run_url, needs.prepare.outputs.sha) || 'Firmware was rebuilt from the release tag.' }}
+          body_path: release-notes.md
           files: release-assets/*
