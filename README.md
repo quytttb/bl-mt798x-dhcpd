@@ -161,7 +161,7 @@ các script tại [document/tools.md](./document/tools.md).
 Cần fork repo về tài khoản của bạn trước khi dùng GitHub Actions.
 
 - **Dev Build** tự chạy sau khi push thay đổi liên quan bootloader lên `main`, hoặc có thể chạy thủ công trong tab Actions. Workflow build FIP, BL2 và BL2 RAM-boot `SP2` (TF-A 20260123) cho Viettel VHT-32X6V1 và SDMC NR3053, lưu artifact `mt7981-viettel-dev-<sha>` trong bảy ngày và không tạo GitHub Release.
-- **Build Release** chạy khi push tag dạng `vMAJOR.MINOR.PATCH`, hoặc chạy thủ công cho tag đã tồn tại. Workflow checkout chính xác tag đó và mặc định tái sử dụng artifact **Dev Build** thành công cho đúng commit của tag; nếu chưa có, artifact đã hết hạn, hoặc chọn `rebuild=true`, workflow build lại từ tag. Sau đó workflow tạo `sha256sums` (nếu build lại) và đính kèm toàn bộ file vào GitHub Release tương ứng.
+- **Build Release** chạy khi push tag dạng `vMAJOR.MINOR.PATCH`, hoặc chạy thủ công cho tag đã tồn tại. Workflow checkout chính xác tag đó và mặc định tái sử dụng artifact **Dev Build** thành công cho đúng commit của tag; nếu chưa có, artifact đã hết hạn, hoặc chọn `rebuild=true`, workflow build lại từ tag. Sau đó workflow tạo `sha256sums` (nếu build lại) và đính kèm toàn bộ file vào GitHub Release tương ứng. Body release liệt kê commit thật giữa tag trước và tag hiện tại (bỏ merge commit và commit sync/release).
 - **CI** chạy khi push lên `main` hoặc khi mở/cập nhật pull request: kiểm tra cú pháp shell, JavaScript nhúng của failsafe, YAML workflow và conflict marker. CI không build firmware.
 
 Ví dụ tạo release từ commit hiện tại:

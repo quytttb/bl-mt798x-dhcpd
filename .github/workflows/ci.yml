@@ -24,7 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           sh -n build.sh
-          for f in compile_atf.sh generate_gpt.sh mk_simg.sh mtmips.sh openwrt-gpt.sh; do
+          for f in compile_atf.sh generate_gpt.sh mk_simg.sh mtmips.sh openwrt-gpt.sh \
+            scripts/generate-changelog.sh; do
             bash -n "$f"
           done
 
