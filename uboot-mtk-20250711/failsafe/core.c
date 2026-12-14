@@ -36,6 +36,9 @@
 #include <rand.h>
 #include <u-boot/schedule.h>
 #include <vsprintf.h>
+#ifdef CONFIG_CMD_GL_BTN
+#include <glbtn.h>
+#endif
 #include <failsafe/fw_type.h>
 
 #include "../board/mediatek/common/boot_helper.h"
@@ -131,6 +134,18 @@ int start_web_failsafe(void)
 	}
 
 	failsafe_httpd_running = true;
+
+#ifdef CONFIG_CMD_GL_BTN
+	/*
+	 * Web failsafe is a service state: green on, red off, no matter
+	 * how we got here (env failsafe, reset button, or a failed boot
+	 * after glbtn turned the red LED on).
+	 */
+	led_control("ledblink", "blink_led", "0");
+	led_control("led", "blink_led", "off");
+	led_control("led", "system_led", "on");
+#endif
+
 	mtk_tcp_done_flag = false;
 	eth_needs_reinit = false;
 	services_auto_started = false;
