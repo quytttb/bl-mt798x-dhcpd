@@ -138,7 +138,7 @@ Các tùy chọn khác:
 | --- | --- | --- | --- | --- |
 | `SOC` | chuỗi | không | null | Tự nhận diện; có thể đặt `mt7981`, `mt7986` hoặc nền tảng MT798x khác |
 | `MULTI_LAYOUT` | boolean | không | 1 | Đặt `0` để tắt hỗ trợ nhiều layout (chỉ NAND) |
-| `FIXED_MTDPARTS` | boolean | không | 1 | Đặt `0` để cho phép sửa `mtdparts`; chỉ dùng khi hiểu rõ tác động (chỉ NAND) |
+| `FIXED_MTDPARTS` | boolean | không | 1 | Đặt `0` để cho phép sửa `mtdparts`; FIP của bản này có hậu tố `-nofixed` để không ghi đè bản fixed (chỉ NAND) |
 | `FSTHEME` | chuỗi | không | `bootstrap` | Theme failsafe: `bootstrap`, `gl` hoặc `mtk` |
 | `SIMG` | boolean | không | null | `1` bật đóng gói single image; mặc định tắt vì có thể phát sinh rủi ro |
 | `UBIMNG` | boolean | không | 0 | `1` bật quản lý volume UBI; yêu cầu thiết bị MTD có UBI |
@@ -148,8 +148,10 @@ Các tùy chọn khác:
 > Không thể đồng thời dùng `MULTI_LAYOUT=1` và `FIXED_MTDPARTS=0`.
 
 File tạo ra nằm trong thư mục `output`. Tên file được rút gọn theo dạng
-`fip-<soc>-<board>-<version>[-variant][-fixed|-multi][-xz].bin` và
+`fip-<soc>-<board>-<version>[-variant][-nofixed][-multi][-xz].bin` và
 `bl2-<soc>-<board>-<version>[-variant].img`; không chứa tên tác giả hoặc MD5.
+Fixed mtdparts là mặc định nên FIP mặc định không có hậu tố; chỉ khi đặt
+`FIXED_MTDPARTS=0` với variant `default` mới có `-nofixed` để tránh ghi đè.
 Kiểm tra tính toàn vẹn bằng file `sha256sums` do workflow tạo ra, hoặc tự tạo
 bằng `cd output && sha256sum * > sha256sums`. Xem chi tiết cách dùng trực tiếp
 các script tại [document/tools.md](./document/tools.md).
@@ -158,8 +160,8 @@ các script tại [document/tools.md](./document/tools.md).
 
 Cần fork repo về tài khoản của bạn trước khi dùng GitHub Actions.
 
-- **Dev Build** tự chạy sau khi push thay đổi liên quan bootloader lên `main`, hoặc có thể chạy thủ công trong tab Actions. Workflow build FIP và BL2 `SP2` (TF-A 20260123) cho Viettel VHT-32X6V1 và SDMC NR3053, lưu artifact trong bảy ngày và không tạo GitHub Release.
-- **Build Release** chạy khi push tag dạng `vMAJOR.MINOR.PATCH`, hoặc chạy thủ công cho tag đã tồn tại. Workflow checkout chính xác tag đó, build hai board, tạo `sha256sums` và đính kèm toàn bộ file vào GitHub Release tương ứng.
+- **Dev Build** tự chạy sau khi push thay đổi liên quan bootloader lên `main`, hoặc có thể chạy thủ công trong tab Actions. Workflow build FIP, BL2 và BL2 RAM-boot `SP2` (TF-A 20260123) cho Viettel VHT-32X6V1 và SDMC NR3053, lưu artifact `mt7981-viettel-dev-<sha>` trong bảy ngày và không tạo GitHub Release.
+- **Build Release** chạy khi push tag dạng `vMAJOR.MINOR.PATCH`, hoặc chạy thủ công cho tag đã tồn tại. Workflow checkout chính xác tag đó và mặc định tái sử dụng artifact **Dev Build** thành công cho đúng commit của tag; nếu chưa có, artifact đã hết hạn, hoặc chọn `rebuild=true`, workflow build lại từ tag. Sau đó workflow tạo `sha256sums` (nếu build lại) và đính kèm toàn bộ file vào GitHub Release tương ứng.
 
 Ví dụ tạo release từ commit hiện tại:
 
@@ -167,6 +169,10 @@ Ví dụ tạo release từ commit hiện tại:
 git tag -a v1.0.0 -m "MT7981 Viettel 1.0.0"
 git push origin v1.0.0
 ```
+
+Khi chạy **Build Release** thủ công, nhập tag cần phát hành và để
+`rebuild=false` để dùng artifact Dev Build của đúng commit đó; đặt
+`rebuild=true` nếu muốn bỏ qua artifact và build lại từ tag.
 
 Các workflow **FIP Build**, **GPT Build** và **BL2 Build** vẫn dành cho build thủ công có thể tùy biến với các board khác. File tạo ra có ở artifact hoặc release của Actions.
 

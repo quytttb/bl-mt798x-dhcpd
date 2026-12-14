@@ -31,6 +31,9 @@ VERSION=${VERSION:-2025}
 VARIANT=${VARIANT:-default}
 FSTHEME=${FSTHEME:-bootstrap}
 fixedparts=${FIXED_MTDPARTS:-1}
+# Remember the requested value: some variants force fixedparts=0 themselves
+# (ubootmod/ubi/openwrt and EMMC), which must not change artifact naming.
+editable_parts=${FIXED_MTDPARTS:-1}
 multilayout=${MULTI_LAYOUT:-0}
 simg=${SIMG:-0}
 UBIMNG=${UBIMNG:-0}
@@ -473,8 +476,10 @@ if [ -f "$ATF_DIR/build/${SOC}/release/fip.bin" ]; then
 	if [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		FIP_NAME="${FIP_NAME}-nonmbm"
 	fi
-	if [ "$fixedparts" = "1" ]; then
-		FIP_NAME="${FIP_NAME}-fixed"
+	# Fixed mtdparts is the default build, so the default image has no suffix.
+	# An explicitly editable layout is marked so it cannot overwrite a fixed image.
+	if [ "$editable_parts" = "0" ] && { [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; }; then
+		FIP_NAME="${FIP_NAME}-nofixed"
 	fi
 	if [ "$multilayout" = "1" ]; then
 		FIP_NAME="${FIP_NAME}-multi"
