@@ -215,10 +215,14 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Checkout release tag
+      # Check out the default branch, not the release tag: the changelog script
+      # must come from the current workflow tree so manual runs for older tags
+      # (whose tree predates the script) still work. Tags are fetched so the
+      # git log range can still resolve the release tag.
+      - name: Checkout default branch
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -232,6 +236,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          git rev-parse --verify --quiet "${TAG}^{commit}" >/dev/null || {
+            echo "::error::Tag ${TAG} not found in the repository"
+            exit 1
+          }
           PREV="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
           ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" > changelog.md
 
