@@ -1,0 +1,84 @@
+name: Keenetic NR3053 Build
+
+# KeeneticOS bootloader for the NR3053. This board uses a different SPI-NAND
+# than the Viettel 32x6 (which has its own keenboot), so this workflow lives on
+# the Keenetic branch and is intentionally not merged into main.
+
+on:
+  push:
+    branches: [keenetic-nr3053-mod]
+  pull_request:
+    branches: [keenetic-nr3053-mod]
+  workflow_dispatch:
+
+concurrency:
+  group: keenetic-nr3053-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Maximize build disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo docker image prune --all --force 2>/dev/null || true
+          df -h /
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install $(cat depends/ubuntu-22.04)
+
+      # stdin is closed so a regression that reintroduces an interactive prompt
+      # fails the build instead of hanging the runner.
+      - name: Build Keenetic NR3053
+        run: |
+          set -euo pipefail
+          make BOARD=keenetic_nr3053 VERSION=SP1 VARIANT=default BUILD_LOG=y </dev/null
+
+      - name: Verify artifacts
+        run: |
+          set -euo pipefail
+          fip="output/fip-mt7981-keenetic_nr3053-SP1.bin"
+          bl2="output/bl2-mt7981_keenetic_nr3053_SP1.img"
+          for f in "$fip" "$bl2"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing expected artifact: $f"
+              exit 1
+            fi
+          done
+
+          fip_size=$(stat -c%s "$fip")
+          bl2_size=$(stat -c%s "$bl2")
+          echo "FIP: $fip_size bytes (partition limit 2097152)"
+          echo "BL2: $bl2_size bytes (partition limit 1048576)"
+          if (( fip_size > 2097152 )); then
+            echo "::error::FIP exceeds the 2 MiB partition"
+            exit 1
+          fi
+          if (( bl2_size > 1048576 )); then
+            echo "::error::BL2 exceeds the 1 MiB partition"
+            exit 1
+          fi
+
+          (cd output && for f in *; do
+            [ "$f" = sha256sums ] || sha256sum "$f"
+          done > sha256sums)
+          ls -l output/
+
+      - name: Upload bootloader artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: mt7981-keenetic-nr3053-${{ github.sha }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
