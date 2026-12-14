@@ -61,10 +61,23 @@ jobs:
           make BOARD=viettel_nr3053 VERSION="$VERSION" VARIANT=default BUILD_LOG=y
 
           # RAM-boot BL2 for mtk_uartboot recovery (MT7981 DDR3 BGA).
+          # compile_atf.sh emits either .img or .bin, so glob both and pick the
+          # newest match without piping `ls` (pipefail would fail on a glob that
+          # matched nothing).
           ./compile_atf.sh mt7981-ddr3-bga-ram
-          ram_img="$(ls -t output_bl2/bl2-mt7981-ddr3-bga-ram-"$VERSION"*.img \
-            output_bl2/bl2-mt7981-ddr3-bga-ram-"$VERSION"*.bin 2>/dev/null | head -n 1)"
-          test -n "$ram_img"
+          shopt -s nullglob
+          ram_files=(output_bl2/bl2-mt7981-ddr3-bga-ram-"$VERSION"*.img \
+            output_bl2/bl2-mt7981-ddr3-bga-ram-"$VERSION"*.bin)
+          (( ${#ram_files[@]} > 0 )) || {
+            echo "::error::RAM-boot BL2 output not found"
+            exit 1
+          }
+          ram_img=""
+          for f in "${ram_files[@]}"; do
+            if [ -z "$ram_img" ] || [ "$f" -nt "$ram_img" ]; then
+              ram_img="$f"
+            fi
+          done
           ram_out="output/bl2-mt7981-ddr3-bga-ram-${VERSION}.${ram_img##*.}"
           cp -f "$ram_img" "$ram_out"
 
