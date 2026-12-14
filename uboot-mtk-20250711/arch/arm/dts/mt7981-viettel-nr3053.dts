@@ -45,11 +45,14 @@
 		system_green_led: led-0 {
 			label = "green:system";
 			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+			default-state = "on";
 		};
 
 		run_red_led: led-1 {
 			label = "red:run";
 			gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+			/* BL2 leaves GPIO6 low; with ACTIVE_LOW that turns red on. */
+			default-state = "off";
 		};
 	};
 
