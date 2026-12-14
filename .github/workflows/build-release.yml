@@ -240,7 +240,10 @@ jobs:
             echo "::error::Tag ${TAG} not found in the repository"
             exit 1
           }
-          PREV="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          # Only this fork's release tags (v1.2.3) delimit the changelog; the repo
+          # also carries upstream date tags (2026.07.15-1318-all) that would
+          # otherwise become the base of the range.
+          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
           ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" > changelog.md
 
           {
