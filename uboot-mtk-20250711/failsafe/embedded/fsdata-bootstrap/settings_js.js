@@ -24,9 +24,12 @@
     const GLBTN_OPTIONS_ID = "set_glbtn_options";
     const GLBTN_DISCOVERY_STATUS_ID = "set_glbtn_discovery_status";
     const GLBTN_MAX_KEYS = 8;
+    const TELNET_ENABLE_ENV = "telnetd_enable";
+    const LEGACY_TELNET_ENABLE_ENV = "telnet_enable";
 
     let lastEnvSnapshot = {};
     let hasMtdCustomLayout = false;
+    let hasLegacyTelnetEnable = false;
 
     function setStatus(message) {
         const el = document.getElementById(SETTINGS_STATUS_ID);
@@ -427,6 +430,11 @@
             const envMap = parseEnvList(text);
             hasMtdCustomLayout = Object.prototype.hasOwnProperty.call(envMap, MTD_CUSTOM_ENV) &&
                 (envMap[MTD_CUSTOM_ENV] || "").trim() !== "";
+            const legacyTelnetEnable = envMap[LEGACY_TELNET_ENABLE_ENV];
+            const telnetEnable = envMap[TELNET_ENABLE_ENV] || legacyTelnetEnable;
+            hasLegacyTelnetEnable = Boolean(legacyTelnetEnable);
+            if (telnetEnable)
+                envMap[TELNET_ENABLE_ENV] = /^(0|false|no|off)$/i.test(telnetEnable) ? "0" : "1";
             applyCurrentValues(envMap);
             await populateGlbtnButtons();
             await populateMtdLayouts();
@@ -460,6 +468,11 @@
 
     async function saveSetting(name, value, previousValue) {
         if (value === previousValue) return false;
+        if (name === TELNET_ENABLE_ENV && value === "" && hasLegacyTelnetEnable) {
+            // Clear the fallback before removing the canonical setting.
+            await postEnvUnset(LEGACY_TELNET_ENABLE_ENV);
+            hasLegacyTelnetEnable = false;
+        }
         if (name === GLBTN_KEY_ENV && value === "")
             await postEnvSet(name, GLBTN_DISABLED_VALUE);
         else if (value === "")

@@ -1165,6 +1165,7 @@ function updateNavVisibility(navId) {
 async function applyNavVisibility() {
     let pages = null;
     let logsEnabled = false;
+    let telnetSupported = false;
 
     try {
         const response = await fetch("/ui/pages", { cache: "no-store" });
@@ -1172,8 +1173,12 @@ async function applyNavVisibility() {
             const data = await response.json();
             if (Array.isArray(data.pages)) pages = data.pages;
             logsEnabled = data.logs === true;
+            telnetSupported = data.telnet === true;
         }
     } catch { /* fall back to probing */ }
+
+    const telnetSection = document.getElementById("set_telnet_section");
+    if (telnetSection) telnetSection.style.display = telnetSupported ? "" : "none";
 
     if (logsEnabled) {
         try {

@@ -142,7 +142,7 @@ Các tùy chọn khác:
 | `FSTHEME` | chuỗi | không | `bootstrap` | Theme failsafe: `bootstrap`, `gl` hoặc `mtk` |
 | `SIMG` | boolean | không | null | `1` bật đóng gói single image; mặc định tắt vì có thể phát sinh rủi ro |
 | `UBIMNG` | boolean | không | 0 | `1` bật quản lý volume UBI; yêu cầu thiết bị MTD có UBI |
-| `TELNETD` | boolean | không | 0 | `1` bật telnet server RFC 854 ở failsafe, cổng 23 |
+| `TELNETD` | boolean | không | theo defconfig | `1` đưa Telnet vào bản build, `0` loại bỏ; NR3053 mặc định có Telnet |
 | `CLEAN` | boolean | không | null | Truyền `--clean` để dọn môi trường build |
 
 > Không thể đồng thời dùng `MULTI_LAYOUT=1` và `FIXED_MTDPARTS=0`.
@@ -372,7 +372,9 @@ fw_setenv failsafe 1    # Boot vào chế độ failsafe ở lần khởi độn
 
 ### Hỗ trợ Telnet
 
-Kết nối telnet tới thiết bị qua cổng mặc định `23`; có thể đặt biến `telnet_port` để đổi cổng. TelnetD được bật mặc định, có thể đặt `telnetd_enable` thành `0`, `false`, `no` hoặc `off` để tắt.
+Bản build `viettel_nr3053` có sẵn Telnet cho chế độ failsafe của U-Boot, mặc định dùng cổng `23`. Các board khác có thể build với `TELNETD=1`.
+
+Mục **Settings → Telnet** lưu trạng thái vào `telnetd_enable` và cổng vào `telnet_port`. Thay đổi có hiệu lực ở lần vào failsafe tiếp theo. Nếu chỉnh biến trực tiếp, đặt `telnetd_enable` thành `0`, `false`, `no` hoặc `off` để tắt.
 
 ### Bật/tắt NMBM bằng environment (chỉ thiết bị MTD)
 

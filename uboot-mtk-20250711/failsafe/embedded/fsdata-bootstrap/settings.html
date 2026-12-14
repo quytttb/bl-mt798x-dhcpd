@@ -150,12 +150,12 @@
 							</div>
 						</section>
 
-						<section class="settings-section">
+						<section class="settings-section" id="set_telnet_section" style="display:none;">
 							<h2 class="settings-heading" data-i18n="settings.section.telnet">Telnet</h2>
 							<div class="telnet-settings">
 								<div class="field telnet-setting-card">
 									<label for="set_telnet_enable" data-i18n="settings.telnet.enable">Enabled:</label>
-									<select id="set_telnet_enable" class="field-control" data-env="telnet_enable" data-type="bool">
+									<select id="set_telnet_enable" class="field-control" data-env="telnetd_enable" data-type="bool">
 										<option value="" data-i18n="settings.value.default">Default</option>
 										<option value="1" data-i18n="settings.value.on">On</option>
 										<option value="0" data-i18n="settings.value.off">Off</option>
@@ -167,6 +167,7 @@
 										data-env="telnet_port" placeholder="23">
 								</div>
 							</div>
+							<p class="settings-help" data-i18n="settings.telnet.help">Saved changes apply the next time you enter failsafe.</p>
 						</section>
 
 						<section class="settings-section">
