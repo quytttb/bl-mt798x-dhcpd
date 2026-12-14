@@ -63,9 +63,10 @@ jobs:
             exit 1
           fi
 
-          # GITHUB_TOKEN can never push commits that touch .github/workflows/*
-          # and upstream tracks BL2/FIP/GPT-build.yml. Drop upstream workflow
-          # changes so the automated push stays allowed; port them manually.
+          # GITHUB_TOKEN can never push commits that touch .github/workflows/*.
+          # Upstream tracks its own FIP/BL2/GPT build workflows, which this fork
+          # does not use. Drop upstream workflow changes so the automated push
+          # stays allowed and the fork workflow set stays intact.
           git rm -rqf --ignore-unmatch .github/workflows
           git checkout "$main_sha" -- .github/workflows
           git commit --amend --no-edit
