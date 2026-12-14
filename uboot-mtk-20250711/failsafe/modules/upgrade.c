@@ -9,6 +9,7 @@
  */
 
 #include <env.h>
+#include <errno.h>
 #include <malloc.h>
 #include <net/mtk_httpd.h>
 #include <net/mtk_tcp.h>
@@ -25,7 +26,8 @@
 #include "../../board/mediatek/common/mmc_helper.h"
 #endif
 
-#include "../failsafe_internal.h"
+#include <failsafe/error.h>
+#include <failsafe/internal.h>
 
 /* ------------------------------------------------------------------ */
 /*  Core upgrade state                                                 */
@@ -49,6 +51,8 @@ enum {
 
 static int flash_job_state = FLASH_JOB_IDLE;
 static int flash_job_ret = -1;
+/* Upload identity the queued job is allowed to consume */
+static u32 flash_job_upload_id;
 
 /* ------------------------------------------------------------------ */
 /*  MTD layout (conditionally compiled)                                */
@@ -96,6 +100,32 @@ static bool failsafe_auto_reboot_enabled(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Failure reporting                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Body of a response that reports a failed upgrade operation: the status
+ * word the Web UI reacts to on the first line (protocol unchanged) followed
+ * by the code and the message of the recorded error, so the page can tell
+ * the user what went wrong instead of pointing at the serial console
+ * (see <failsafe/error.h>).
+ */
+static const char *failsafe_upgrade_failure(char *buf, size_t size,
+					    const char *status)
+{
+	/* An operation that failed without recording a reason still gets a
+	 * code, so a report always carries one.
+	 */
+	if (!failsafe_error_code())
+		failsafe_error(-EIO, "upgrade failed");
+
+	snprintf(buf, size, "%s\ncode:%d\nerror:%s", status,
+		 failsafe_error_code(), failsafe_error_msg());
+
+	return buf;
+}
+
+/* ------------------------------------------------------------------ */
 /*  MTD layout helper functions                                        */
 /* ------------------------------------------------------------------ */
 
@@ -113,6 +143,8 @@ static void failsafe_prepare_mtd_layout(void)
 	if (!cur_layout || strcmp(cur_layout, mtd_layout_label) ||
 	    !env_layout || strcmp(env_layout, mtd_layout_label)) {
 		printf("httpd: switching mtd layout: %s\n", mtd_layout_label);
+		failsafe_log(FAILSAFE_LOG_INFO, "upgrade", "mtd.layout.switched",
+			     "Switching MTD layout to %s", mtd_layout_label);
 		env_set("mtd_layout", mtd_layout_label);
 		env_set("mtd_layout_label", mtd_layout_label);
 	}
@@ -157,10 +189,15 @@ static void failsafe_save_mtd_layout(void)
 		return;
 	}
 
-	if (!env_save())
+	if (!env_save()) {
 		printf("httpd: saved mtd layout: %s\n", mtd_layout_label);
-	else
+		failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade", "mtd.layout.saved",
+			     "MTD layout saved: %s", mtd_layout_label);
+	} else {
 		printf("Warning: failed to save mtd layout env\n");
+		failsafe_log(FAILSAFE_LOG_ERROR, "upgrade", "mtd.layout.save_failed",
+			     "Failed to save MTD layout env");
+	}
 
 	mtd_layout_save_pending = false;
 }
@@ -219,6 +256,7 @@ void upload_handler(enum httpd_uri_handler_status status,
 {
 	static char md5_str[33] = "";
 	static char resp[128];
+	static char fail_resp[288];
 	struct httpd_form_value *fw;
 #ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
 	struct httpd_form_value *mtd = NULL;
@@ -230,6 +268,8 @@ void upload_handler(enum httpd_uri_handler_status status,
 
 	if (status != HTTP_CB_NEW)
 		return;
+
+	failsafe_error_reset();
 
 	response->status = HTTP_RESP_STD;
 	response->info.code = 200;
@@ -293,18 +333,29 @@ void upload_handler(enum httpd_uri_handler_status status,
 
 	fw = httpd_request_find_value(request, "initramfs");
 	if (fw) {
+		/*
+		 * Memory-boot image.  Its format (FIT / legacy -> bootm,
+		 * raw binary -> go) is detected later by
+		 * boot_image_from_mem(), so accept any file here
+		 * instead of requiring an FDT header.
+		 */
 		fw_type = FW_TYPE_INITRD;
-		if (fdt_check_header(fw->data))
-			goto fail;
 		goto done;
 	}
 
 fail:
-	response->data = "fail";
+	response->data = failsafe_upgrade_failure(fail_resp,
+						  sizeof(fail_resp), "fail");
+	failsafe_log(FAILSAFE_LOG_ERROR, "upgrade", "image.reject",
+		     "Uploaded image rejected (code %d)",
+		     failsafe_error_code());
 	response->size = strlen(response->data);
 	return;
 
 done:
+	/* Nothing to report for this upload (see GET /last-error). */
+	failsafe_error_reset();
+
 	upload_data_id = upload_id;
 	upload_data = fw->data;
 	upload_size = fw->size;
@@ -324,6 +375,17 @@ done:
 		hex = md5_sum[i] & 0xf;
 		md5_str[i * 2 + 1] = hexchars[hex];
 	}
+
+	failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade", "image.accepted",
+		     "Image accepted: type=%d, %zu bytes, md5=%s%s%s",
+		     (int)fw_type, fw->size, md5_str,
+#ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
+		     mtd ? ", layout=" : "",
+		     mtd ? (const char *)mtd->data : ""
+#else
+		     "", ""
+#endif
+		     );
 
 #ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
 	if (mtd) {
@@ -355,6 +417,20 @@ void failsafe_flash_poll(void)
 
 	flash_job_state = FLASH_JOB_RUNNING;
 
+	/*
+	 * Only the upload that was accepted when the job was queued may be
+	 * written.  A newer /upload replaces upload_data_id and the buffer
+	 * behind upload_data, and writing it here would flash a payload the
+	 * user did not confirm for this operation.  Fail closed instead of
+	 * guessing.
+	 */
+	if (upload_id != flash_job_upload_id ||
+	    upload_data_id != flash_job_upload_id || !upload_data || !upload_size) {
+		flash_job_ret = failsafe_error(-EAGAIN,
+			"queued upload changed before write; refusing to flash");
+		goto finish;
+	}
+
 #ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
 	failsafe_prepare_mtd_layout();
 	mtd_layout_save_pending = mtd_layout_label[0] != '\0';
@@ -373,6 +449,7 @@ void failsafe_flash_poll(void)
 		failsafe_save_mtd_layout();
 #endif
 
+finish:
 	/* Invalidate upload payload once consumed. */
 	upload_data_id = rand();
 
@@ -396,43 +473,260 @@ void failsafe_flash_poll(void)
 /*  Result handler (flashing)                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * State of one /result response.
+ *
+ * The body is streamed (close-delimited, main's structure), so the status
+ * word is produced from the response callback and not when the request
+ * arrives.
+ */
+struct flashing_status {
+	char buf[4096];
+	int ret;
+	bool deferred;
+	int body_sent;
+};
+
+/*
+ * Whether this response may answer "busy" and leave the image write to the
+ * poll loop.
+ *
+ * Only the Bootstrap theme keeps polling /result after the first answer, so
+ * only there is "busy" a valid status.  The GL/MTK flashing page reads
+ * /result once, and a memory-boot image is never written to flash, so both
+ * keep the upstream behaviour: the image (or the RAM-boot preparation) is
+ * handled inside this response and its single answer is the final one.
+ */
+static bool result_is_deferred(void)
+{
+	return IS_ENABLED(CONFIG_MTK_KEENETIC_RAW_FIT_FW) &&
+	       IS_ENABLED(CONFIG_WEBUI_FAILSAFE_UI_BOOTSTRAP) &&
+	       fw_type != FW_TYPE_INITRD;
+}
+
 void result_handler(enum httpd_uri_handler_status status,
 			  struct httpd_request *request,
 			  struct httpd_response *response)
 {
-	const char *body = "failed";
+	struct flashing_status *st;
+	u32 size;
+	static char err_body[288];
 
-	if (status != HTTP_CB_NEW)
-		return;
-
-	response->status = HTTP_RESP_STD;
-	response->info.code = 200;
-	response->info.connection_close = 1;
-	response->info.content_type = "text/plain";
-
-	/*
-	 * Do NOT erase/write NAND here: this runs inside eth_rx → TCP → HTTP.
-	 * Long Keenetic FIT flashes stall TCP and the browser never leaves
-	 * "UPDATE IN PROGRESS" even though UART already printed success.
-	 * Queue the job for failsafe_flash_poll() in the httpd main loop.
-	 */
-	if (flash_job_state == FLASH_JOB_IDLE) {
-		if (upload_data_id == upload_id && upload_data && upload_size) {
-			flash_job_ret = -1;
-			flash_job_state = FLASH_JOB_QUEUED;
-			body = "busy";
-		} else {
-			body = "failed";
+	if (status == HTTP_CB_NEW) {
+		st = calloc(1, sizeof(*st));
+		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "operation.no_memory",
+				     "Result handler could not allocate session");
+			response->info.code = 500;
+			return;
 		}
-	} else if (flash_job_state == FLASH_JOB_QUEUED ||
-		   flash_job_state == FLASH_JOB_RUNNING) {
-		body = "busy";
-	} else if (flash_job_state == FLASH_JOB_DONE) {
-		body = flash_job_ret ? "failed" : "success";
+
+		st->ret = -1;
+		st->deferred = result_is_deferred();
+
+		/*
+		 * A synchronous response performs the operation right here, so
+		 * it starts from a clean record as upstream does.  A deferred
+		 * one must not: the job may already have failed, and this
+		 * response (and GET /last-error after it) is how that failure
+		 * is reported.  The record is kept until the next accepted
+		 * upload replaces it, or until a later success clears it.
+		 */
+		if (!st->deferred)
+			failsafe_error_reset();
+
+		response->session_data = st;
+
+		response->status = HTTP_RESP_CUSTOM;
+
+		response->info.http_1_0 = 1;
+		response->info.content_length = -1;
+		response->info.connection_close = 1;
+		response->info.content_type = "text/html";
+		response->info.code = 200;
+
+		size = http_make_response_header(&response->info,
+			st->buf, sizeof(st->buf));
+
+		response->data = st->buf;
+		response->size = size;
+
+		return;
 	}
 
-	response->data = body;
-	response->size = strlen(body);
+	if (status == HTTP_CB_RESPONDING) {
+		st = response->session_data;
+
+		if (!st || st->body_sent) {
+			response->status = HTTP_RESP_NONE;
+			return;
+		}
+
+		if (st->deferred) {
+			/*
+			 * Keenetic: never erase/write NAND here.  This runs inside
+			 * eth_rx -> TCP -> HTTP, and a raw FIT write (~18 MiB) stalls
+			 * this connection for minutes: the browser stays on
+			 * "UPDATE IN PROGRESS" long after the UART printed success.
+			 * Queue the job for failsafe_flash_poll() in the httpd poll
+			 * loop and answer "busy"; the page keeps polling /result and
+			 * then reads "success" or "failed" (+ the code:/error: lines
+			 * of the recorded failure).
+			 */
+			if (flash_job_state == FLASH_JOB_IDLE) {
+				if (upload_data_id == upload_id && upload_data &&
+				    upload_size) {
+					flash_job_ret = -1;
+					flash_job_upload_id = upload_data_id;
+					flash_job_state = FLASH_JOB_QUEUED;
+					failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+						     "write.queued",
+						     "Queued image write: type=%d, %zu bytes",
+						     (int)fw_type, upload_size);
+					response->data = "busy";
+				} else {
+					failsafe_log(FAILSAFE_LOG_WARN, "upgrade",
+						     "operation.no_upload",
+						     "No pending upload to write (stale or missing upload)");
+					response->data = failsafe_upgrade_failure(
+						err_body, sizeof(err_body), "failed");
+				}
+			} else if (flash_job_state != FLASH_JOB_DONE) {
+				response->data = "busy";
+			} else if (!flash_job_ret) {
+				st->ret = 0;
+				failsafe_error_reset();
+				failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade",
+					     "operation.completed",
+					     "Failsafe operation completed");
+				response->data = "success";
+			} else {
+				st->ret = flash_job_ret;
+				failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+					     "operation.failed",
+					     "Failsafe operation failed (code %d)",
+					     st->ret);
+				response->data = failsafe_upgrade_failure(err_body,
+					sizeof(err_body), "failed");
+			}
+
+			response->size = strlen(response->data);
+
+			st->body_sent = 1;
+
+			return;
+		}
+
+		if (upload_data_id != upload_id) {
+			failsafe_log(FAILSAFE_LOG_WARN, "upgrade", "operation.no_upload",
+				     "No pending upload to write (stale or missing upload)");
+			st->ret = failsafe_error(-EAGAIN,
+				"no upload to write (stale or missing upload)");
+		} else {
+#ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
+			failsafe_prepare_mtd_layout();
+			mtd_layout_save_pending = mtd_layout_label[0] != '\0';
+#endif
+			if (fw_type == FW_TYPE_INITRD) {
+				st->ret = 0;
+				failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+					     "ramboot.ready",
+					     "RAM boot image is ready (%zu bytes)",
+					     upload_size);
+			} else {
+				failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+					     "write.started",
+					     "Writing uploaded image: type=%d, %zu bytes",
+					     (int)fw_type, upload_size);
+				st->ret = failsafe_write_image(upload_data,
+							       upload_size, fw_type);
+				if (st->ret)
+					failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+						     "write.failed",
+						     "Image write failed (code %d)",
+						     st->ret);
+			}
+#ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
+			if (st->ret)
+				mtd_layout_save_pending = false;
+#endif
+		}
+
+		/* invalidate upload identifier */
+		upload_data_id = rand();
+
+		if (!st->ret) {
+			failsafe_error_reset();
+			failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade",
+				     "operation.completed",
+				     "Failsafe operation completed");
+			response->data = "success";
+		} else {
+			failsafe_log(FAILSAFE_LOG_ERROR, "upgrade",
+				     "operation.failed",
+				     "Failsafe operation failed (code %d)",
+				     st->ret);
+			response->data = failsafe_upgrade_failure(err_body,
+				sizeof(err_body), "failed");
+		}
+
+		response->size = strlen(response->data);
+
+		st->body_sent = 1;
+
+		return;
+	}
+
+	if (status == HTTP_CB_CLOSED) {
+		st = response->session_data;
+
+		if (!st)
+			return;
+
+		/*
+		 * Only a synchronous response decides the auto action here: a
+		 * deferred job already set upgrade_success and
+		 * auto_action_pending in the poll loop, once the write had
+		 * finished.
+		 */
+		if (!st->deferred) {
+			upgrade_success = !st->ret;
+
+			if (IS_ENABLED(CONFIG_MTK_KEENETIC_RAW_FIT_FW)) {
+				/*
+				 * Keenetic: a memory-boot image always boots
+				 * once it is reported ready; FIP/BL2 are never
+				 * reset automatically, the UI offers REBOOT
+				 * DEVICE instead.
+				 */
+				auto_action_pending = upgrade_success &&
+					(fw_type == FW_TYPE_INITRD ||
+					 (failsafe_auto_reboot_enabled() &&
+					  fw_type != FW_TYPE_FIP &&
+					  fw_type != FW_TYPE_BL2));
+			} else {
+				auto_action_pending = upgrade_success &&
+					(fw_type == FW_TYPE_INITRD ||
+					 failsafe_auto_reboot_enabled());
+			}
+
+			if (auto_action_pending)
+				failsafe_log(FAILSAFE_LOG_INFO, "upgrade",
+					     "auto_action.pending",
+					     "Auto action pending after upgrade (%s)",
+					     fw_type == FW_TYPE_INITRD ?
+					     "memory boot" : "reboot");
+
+#ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
+			if (upgrade_success)
+				failsafe_save_mtd_layout();
+#endif
+		}
+
+		response->session_data = NULL;
+		free(st);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -514,12 +808,53 @@ void mtd_layout_handler(enum httpd_uri_handler_status status,
 }
 
 /* ------------------------------------------------------------------ */
+/*  Last-error handler                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * last_error_handler - GET /last-error
+ *
+ * Reports the failure of the last upgrade operation as
+ * {"code":-19,"error":"..."} - the same information a failed /upload or
+ * /result response carries, kept around so that a page (the fail page) can
+ * fetch it after the redirect, and so that it can be read with curl
+ * instead of attaching a serial console.
+ */
+void last_error_handler(enum httpd_uri_handler_status status,
+			struct httpd_request *request,
+			struct httpd_response *response)
+{
+	char *buf;
+	char esc[FAILSAFE_ERROR_MSG_SIZE * 2];
+
+	if (status != HTTP_CB_NEW)
+		return;
+
+	buf = malloc(FAILSAFE_ERROR_MSG_SIZE + 64);
+	if (!buf) {
+		failsafe_http_reply_text(response, 500, "out of memory");
+		return;
+	}
+
+	json_escape(esc, sizeof(esc), failsafe_error_msg());
+
+	snprintf(buf, FAILSAFE_ERROR_MSG_SIZE + 64,
+		 "{\"code\":%d,\"error\":\"%s\"}",
+		 failsafe_error_code(), esc);
+
+	failsafe_http_reply_json_alloc(response, 200, buf, buf);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Public registration function                                       */
 /* ------------------------------------------------------------------ */
 
 void upgrade_register_handlers(struct httpd_instance *inst)
 {
 	httpd_register_uri_handler(inst, "/upload", &upload_handler, NULL);
+	httpd_register_uri_handler(inst, "/last-error", &last_error_handler,
+				   NULL);
 	httpd_register_uri_handler(inst, "/result", &result_handler, NULL);
-	httpd_register_uri_handler(inst, "/getmtdlayout", &mtd_layout_handler, NULL);
+	httpd_register_uri_handler(inst, "/getmtdlayout", &mtd_layout_handler,
+				   NULL);
 }

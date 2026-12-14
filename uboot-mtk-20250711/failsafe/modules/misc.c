@@ -21,6 +21,12 @@
 #include <vsprintf.h>
 #include <version_string.h>
 
+#ifdef CONFIG_BUTTON
+#include <button.h>
+#include <dm.h>
+#include <dm/uclass.h>
+#endif
+
 #ifdef CONFIG_MTD
 #include "../../board/mediatek/common/mtd_helper.h"
 #endif
@@ -36,8 +42,8 @@ extern const char *mtd_layout_spi_nand_replace(const char *str, char *buf,
 					       size_t bufsz);
 #endif
 
-#include "../fs.h"
-#include "../failsafe_internal.h"
+#include <failsafe/fs.h>
+#include <failsafe/internal.h>
 
 /* ------------------------------------------------------------------ */
 /*  Version handler                                                    */
@@ -50,6 +56,129 @@ extern const char *mtd_layout_spi_nand_replace(const char *str, char *buf,
 #ifndef WEBUI_FAILSAFE_GIT_DIRTY
 #define WEBUI_FAILSAFE_GIT_DIRTY 0
 #endif
+
+/* ------------------------------------------------------------------ */
+/*  Button discovery for the glbtn settings (GET /buttons)         */
+/* ------------------------------------------------------------------ */
+
+#ifdef CONFIG_BUTTON
+#define MISC_BUTTON_LABEL_MAX 128
+#define MISC_BUTTONS_JSON_MAX 16384
+
+static bool misc_button_label_valid(const char *label, size_t *len)
+{
+	size_t label_len;
+
+	if (!label || !label[0])
+		return false;
+
+	label_len = strnlen(label, MISC_BUTTON_LABEL_MAX);
+	if (!label_len || label_len >= MISC_BUTTON_LABEL_MAX ||
+	    strchr(label, ','))
+		return false;
+
+	*len = label_len;
+	return true;
+}
+
+static size_t misc_buttons_json_size(void)
+{
+	struct udevice *dev;
+	struct uclass *uc;
+	size_t size = 3;
+
+	uclass_id_foreach_dev(UCLASS_BUTTON, dev, uc) {
+		struct button_uc_plat *plat = dev_get_uclass_plat(dev);
+		size_t label_len;
+
+		if (!plat || !misc_button_label_valid(plat->label, &label_len))
+			continue;
+		if (size > MISC_BUTTONS_JSON_MAX - label_len * 6 - 3)
+			return 0;
+		size += label_len * 6 + 3;
+	}
+
+	return size;
+}
+#endif
+
+void buttons_handler(enum httpd_uri_handler_status status,
+	struct httpd_request *request,
+	struct httpd_response *response)
+{
+	if (status == HTTP_CB_CLOSED) {
+		failsafe_free_session(status, response);
+		return;
+	}
+
+	if (status != HTTP_CB_NEW)
+		return;
+
+	if (!request || request->method != HTTP_GET) {
+		failsafe_http_reply_json(response, 405, "{\"error\":\"method\"}");
+		return;
+	}
+
+#ifdef CONFIG_BUTTON
+	{
+		struct udevice *dev;
+		struct uclass *uc;
+		size_t capacity = misc_buttons_json_size();
+		size_t used = 1;
+		bool first = true;
+		char *out;
+
+		if (!capacity) {
+			failsafe_http_reply_json(response, 500,
+						 "{\"error\":\"too many button labels\"}");
+			return;
+		}
+
+		out = malloc(capacity);
+		if (!out) {
+			failsafe_http_reply_json(response, 500,
+						 "{\"error\":\"out of memory\"}");
+			return;
+		}
+
+		out[0] = '[';
+		uclass_id_foreach_dev(UCLASS_BUTTON, dev, uc) {
+			struct button_uc_plat *plat = dev_get_uclass_plat(dev);
+			char escaped[MISC_BUTTON_LABEL_MAX * 6 + 1];
+			size_t label_len;
+			int n;
+
+			if (!plat ||
+			    !misc_button_label_valid(plat->label, &label_len))
+				continue;
+
+			json_escape(escaped, sizeof(escaped), plat->label);
+			n = snprintf(out + used, capacity - used, "%s\"%s\"",
+				     first ? "" : ",", escaped);
+			if (n < 0 || (size_t)n >= capacity - used) {
+				free(out);
+				failsafe_http_reply_json(response, 500,
+					"{\"error\":\"button list format failed\"}");
+				return;
+			}
+			used += n;
+			first = false;
+		}
+		out[used++] = ']';
+		out[used] = '\0';
+
+		response->status = HTTP_RESP_STD;
+		response->data = out;
+		response->size = used;
+		response->info.code = 200;
+		response->info.connection_close = 1;
+		response->info.content_type = "application/json";
+		response->session_data = out;
+	}
+#else
+	failsafe_http_reply_json(response, 200, "[]");
+#endif
+}
 
 void version_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
@@ -144,13 +273,13 @@ static int sysinfo_json_append_board(char *buf, int len, int left)
 	json_escape(esc_board_compat, sizeof(esc_board_compat), board_compat ? board_compat : "");
 	json_escape(esc_build_variant, sizeof(esc_build_variant), build_variant ? build_variant : "");
 
-	len += snprintf(buf + len, left - len,
+	len = buf_appendf(buf, left, len,
 		"\"board\":{\"model\":\"%s\",\"compatible\":\"%s\"},",
 		esc_board_model, esc_board_compat);
-	len += snprintf(buf + len, left - len,
+	len = buf_appendf(buf, left, len,
 		"\"ram\":{\"size\":%llu},",
 		(unsigned long long)ram_size);
-	len += snprintf(buf + len, left - len,
+	len = buf_appendf(buf, left, len,
 		"\"build_variant\":\"%s\",",
 		esc_build_variant);
 
@@ -172,13 +301,13 @@ static int sysinfo_json_append_mtd_layout(char *buf, int len, int left)
 	bool custom_seen = false;
 
 	json_escape(esc_cur, sizeof(esc_cur), cur ? cur : "");
-	len += snprintf(buf + len, left - len,
+	len = buf_appendf(buf, left, len,
 			"\"mtd_layout\":{\"current\":\"%s\",",
 			esc_cur);
 
 	node = ofnode_path("/mtd-layout");
 	if (ofnode_valid(node) && ofnode_get_child_count(node)) {
-		len += snprintf(buf + len, left - len, "\"layouts\":[");
+		len = buf_appendf(buf, left, len, "\"layouts\":[");
 		ofnode_for_each_subnode(layout, node) {
 			const char *label = ofnode_read_string(layout, "label");
 			const char *parts = ofnode_read_string(layout, "mtdparts");
@@ -203,7 +332,7 @@ static int sysinfo_json_append_mtd_layout(char *buf, int len, int left)
 			json_escape(esc_parts, sizeof(esc_parts), parts ? parts : "");
 			if (cur && !strcmp(label, cur))
 				cur_parts = parts;
-			len += snprintf(buf + len, left - len,
+			len = buf_appendf(buf, left, len,
 				"%s{\"label\":\"%s\",\"parts\":\"%s\"}",
 				first ? "" : ",", esc_label, esc_parts);
 			first = false;
@@ -214,12 +343,12 @@ static int sysinfo_json_append_mtd_layout(char *buf, int len, int left)
 			json_escape(esc_parts, sizeof(esc_parts), custom_parts);
 			if (cur && !strcmp(cur, MTD_LAYOUT_CUSTOM_LABEL))
 				cur_parts = custom_parts;
-			len += snprintf(buf + len, left - len,
+			len = buf_appendf(buf, left, len,
 				"%s{\"label\":\"%s\",\"parts\":\"%s\"}",
 				first ? "" : ",", MTD_LAYOUT_CUSTOM_LABEL,
 				esc_parts);
 		}
-		len += snprintf(buf + len, left - len, "],");
+		len = buf_appendf(buf, left, len, "],");
 	} else {
 		if (custom_parts && custom_parts[0]) {
 			char esc_parts[512];
@@ -227,16 +356,16 @@ static int sysinfo_json_append_mtd_layout(char *buf, int len, int left)
 			json_escape(esc_parts, sizeof(esc_parts), custom_parts);
 			if (cur && !strcmp(cur, MTD_LAYOUT_CUSTOM_LABEL))
 				cur_parts = custom_parts;
-			len += snprintf(buf + len, left - len,
+			len = buf_appendf(buf, left, len,
 				"\"layouts\":[{\"label\":\"%s\",\"parts\":\"%s\"}],",
 				MTD_LAYOUT_CUSTOM_LABEL, esc_parts);
 		} else {
-			len += snprintf(buf + len, left - len, "\"layouts\":[],");
+			len = buf_appendf(buf, left, len, "\"layouts\":[],");
 		}
 	}
 
 	json_escape(esc_cur_parts, sizeof(esc_cur_parts), cur_parts ? cur_parts : "");
-	len += snprintf(buf + len, left - len,
+	len = buf_appendf(buf, left, len,
 			"\"current_parts\":\"%s\"},",
 			esc_cur_parts);
 
@@ -246,7 +375,7 @@ static int sysinfo_json_append_mtd_layout(char *buf, int len, int left)
 
 static int sysinfo_json_append_mmc(char *buf, int len, int left)
 {
-	len += snprintf(buf + len, left - len, "\"mmc\":{");
+	len = buf_appendf(buf, left, len, "\"mmc\":{");
 #ifdef CONFIG_MTK_BOOTMENU_MMC
 	{
 		struct mmc *mmc;
@@ -265,15 +394,15 @@ static int sysinfo_json_append_mmc(char *buf, int len, int left)
 						   pretty_vendor, sizeof(pretty_vendor));
 			json_escape(esc_vendor, sizeof(esc_vendor), pretty_vendor);
 			json_escape(esc_product, sizeof(esc_product), bd->product ? bd->product : "");
-			len += snprintf(buf + len, left - len,
+			len = buf_appendf(buf, left, len,
 				"\"present\":true,\"vendor\":\"%s\",\"product\":\"%s\",\"blksz\":%lu,\"size\":%llu,",
 				esc_vendor, esc_product, (unsigned long)bd->blksz,
 				(unsigned long long)mmc->capacity_user);
 		} else {
-			len += snprintf(buf + len, left - len, "\"present\":false,");
+			len = buf_appendf(buf, left, len, "\"present\":false,");
 		}
 
-		len += snprintf(buf + len, left - len, "\"parts\":[");
+		len = buf_appendf(buf, left, len, "\"parts\":[");
 #ifdef CONFIG_PARTITIONS
 		if (present) {
 			struct disk_partition dpart;
@@ -290,7 +419,7 @@ static int sysinfo_json_append_mmc(char *buf, int len, int left)
 					continue;
 				}
 
-				len += snprintf(buf + len, left - len,
+				len = buf_appendf(buf, left, len,
 					"%s{\"name\":\"%s\",\"start\":%llu,\"size\":%llu}",
 					first ? "" : ",",
 					dpart.name,
@@ -302,12 +431,12 @@ static int sysinfo_json_append_mmc(char *buf, int len, int left)
 			}
 		}
 #endif
-		len += snprintf(buf + len, left - len, "]");
+		len = buf_appendf(buf, left, len, "]");
 	}
 #else
-	len += snprintf(buf + len, left - len, "\"present\":false,\"parts\":[]");
+	len = buf_appendf(buf, left, len, "\"present\":false,\"parts\":[]");
 #endif
-	len += snprintf(buf + len, left - len, "}");
+	len = buf_appendf(buf, left, len, "}");
 
 	return len;
 }
@@ -336,25 +465,25 @@ void sysinfo_handler(enum httpd_uri_handler_status status,
 		return;
 	}
 
-	len += snprintf(buf + len, left - len, "{");
+	len = buf_appendf(buf, left, len, "{");
 
 	/* board + RAM + build_variant */
 	len = sysinfo_json_append_board(buf, len, left);
 
 	/* storage section */
-	len += snprintf(buf + len, left - len, "\"storage\":{");
+	len = buf_appendf(buf, left, len, "\"storage\":{");
 
 #ifdef CONFIG_MEDIATEK_MULTI_MTD_LAYOUT
 	len = sysinfo_json_append_mtd_layout(buf, len, left);
 #else
-	len += snprintf(buf + len, left - len, "\"mtd_layout\":null,");
+	len = buf_appendf(buf, left, len, "\"mtd_layout\":null,");
 #endif
 
 	/* MMC info */
 	len = sysinfo_json_append_mmc(buf, len, left);
 
-	len += snprintf(buf + len, left - len, "}");
-	len += snprintf(buf + len, left - len, "}");
+	len = buf_appendf(buf, left, len, "}");
+	len = buf_appendf(buf, left, len, "}");
 
 	failsafe_http_reply_json_alloc(response, 200, buf, buf);
 }
@@ -367,6 +496,50 @@ struct reboot_session {
 	bool do_reboot;
 };
 
+/*
+ * Set once a /reboot or /reboot-failsafe request has been answered and its
+ * connection has been fully closed.  The reset itself is performed by
+ * do_httpd() after the poll loop has exited.
+ *
+ * Calling do_reset() here would run it -- and mtk_tcp_close_all_conn() --
+ * from inside the TCP callback, i.e. inside the eth_rx() → connection
+ * teardown chain.  The teardown of the very connection running this
+ * callback then re-entered the callback, which recursed until the stack
+ * blew up, printing its "Rebooting now" line over and over without ever
+ * reaching do_reset().
+ */
+bool reboot_pending;
+
+/*
+ * Set once a /boot request has been answered and its connection has been
+ * fully closed.  do_httpd() runs the environment 'bootcmd' (which boots the
+ * installed firmware) after the poll loop has exited and the network has
+ * been halted, i.e. safely outside the TCP callback chain.
+ */
+bool boot_system_pending;
+
+/*
+ * Consume the reboot session of a closed connection.
+ *
+ * session_data is detached before it is freed: the connection teardown
+ * path can deliver HTTP_CB_CLOSED more than once for the same session,
+ * and reading or freeing an already released session turned the reboot
+ * into an unbounded recursion.
+ */
+static bool reboot_session_take(struct httpd_response *response)
+{
+	struct reboot_session *st = response->session_data;
+	bool do_reboot = false;
+
+	if (st) {
+		do_reboot = st->do_reboot;
+		response->session_data = NULL;
+		free(st);
+	}
+
+	return do_reboot;
+}
+
 void reboot_handler(enum httpd_uri_handler_status status,
 			   struct httpd_request *request,
 			   struct httpd_response *response)
@@ -376,11 +549,15 @@ void reboot_handler(enum httpd_uri_handler_status status,
 	if (status == HTTP_CB_NEW) {
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system", "reboot.failed",
+				     "Out of memory handling reboot request");
 			response->info.code = 500;
 			return;
 		}
 
 		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.requested",
+			     "Reboot request accepted");
 
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
@@ -393,17 +570,15 @@ void reboot_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		bool do_reboot = false;
-
-		st = response->session_data;
-		if (st)
-			do_reboot = st->do_reboot;
-		free(st);
-
-		if (do_reboot) {
-			/* Make sure the current HTTP session has fully closed before reset */
-			mtk_tcp_close_all_conn();
-			do_reset(NULL, 0, 0, NULL);
+		/*
+		 * Only record the request.  do_httpd() performs the reset
+		 * after the poll loop has exited and the network has been
+		 * halted, i.e. safely outside the TCP callback chain.
+		 */
+		if (reboot_session_take(response)) {
+			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.completed",
+				     "Reboot request committed");
 		}
 	}
 }
@@ -421,6 +596,9 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 			ret = env_save();
 
 		if (ret) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system",
+				     "reboot.failsafe.failed",
+				     "Failed to set failsafe env (code %d)", ret);
 			response->status = HTTP_RESP_STD;
 			response->data = "failsafe env set failed";
 			response->size = strlen(response->data);
@@ -432,11 +610,16 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system",
+				     "reboot.failsafe.failed",
+				     "Out of memory handling failsafe reboot");
 			response->info.code = 500;
 			return;
 		}
 
 		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.failsafe.requested",
+			     "Reboot-to-failsafe request accepted");
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
 		response->data = "rebooting to failsafe";
@@ -448,16 +631,56 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		bool do_reboot = false;
+		if (reboot_session_take(response)) {
+			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system",
+				     "reboot.failsafe.committed",
+				     "Reboot-to-failsafe request committed");
+		}
+	}
+}
 
-		st = response->session_data;
-		if (st)
-			do_reboot = st->do_reboot;
-		free(st);
+void boot_system_handler(enum httpd_uri_handler_status status,
+			   struct httpd_request *request,
+			   struct httpd_response *response)
+{
+	struct reboot_session *st;
 
-		if (do_reboot) {
-			mtk_tcp_close_all_conn();
-			do_reset(NULL, 0, 0, NULL);
+	if (status == HTTP_CB_NEW) {
+		st = calloc(1, sizeof(*st));
+		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system", "boot.failed",
+				     "Out of memory handling boot request");
+			response->info.code = 500;
+			return;
+		}
+
+		/*
+		 * The 'bootcmd' environment variable (set per board in the
+		 * defenvs) is run by do_httpd() after the poll loop exits;
+		 * set the flag via the shared session so HTTP_CB_CLOSED only
+		 * records the request and never runs code inside the TCP
+		 * callback chain.
+		 */
+		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.requested",
+			     "Boot system request accepted");
+
+		response->session_data = st;
+		response->status = HTTP_RESP_STD;
+		response->data = "booting system";
+		response->size = strlen(response->data);
+		response->info.code = 200;
+		response->info.connection_close = 1;
+		response->info.content_type = "text/plain";
+		return;
+	}
+
+	if (status == HTTP_CB_CLOSED) {
+		if (reboot_session_take(response)) {
+			boot_system_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.committed",
+				     "Boot system request committed");
 		}
 	}
 }
@@ -486,19 +709,23 @@ void index_handler(enum httpd_uri_handler_status status,
 	}
 }
 
-void style_handler(enum httpd_uri_handler_status status,
-			  struct httpd_request *request,
-			  struct httpd_response *response)
+void css_handler(enum httpd_uri_handler_status status,
+		 struct httpd_request *request,
+		 struct httpd_response *response)
 {
-	if (status == HTTP_CB_NEW) {
-		if (failsafe_output_file(response, "style.css", "text/css")) {
-			not_found_handler(status, request, response);
-			return;
-		}
-	}
+	if (status != HTTP_CB_NEW)
+		return;
+
+	if (failsafe_output_file(response, request->urih->uri + 1, "text/css"))
+		not_found_handler(status, request, response);
 }
 
-static void font_handler(enum httpd_uri_handler_status status,
+/*
+ * The Bootstrap theme's icon font.  Embedded at webfonts/fa-solid-ui.woff2
+ * and registered by the page inventory (failsafe/pages.c); a font needs its
+ * own MIME type, which is why it is not served by picture_handler().
+ */
+void font_handler(enum httpd_uri_handler_status status,
 			 struct httpd_request *request,
 			 struct httpd_response *response)
 {
@@ -510,75 +737,22 @@ static void font_handler(enum httpd_uri_handler_status status,
 }
 
 /*
- * Select JS file name from request URI. If the basename matches a known
- * JavaScript filename, return it; otherwise fall back to "main.js".
+ * A registered JS URI is the name of the embedded asset, so the file is
+ * served straight from the request URI (the handler only runs for a URI
+ * that was registered, see failsafe/pages.c).  A script that was not
+ * embedded for this build - its option is off - is reported as 404 instead
+ * of a plain-text error masquerading as gzip-encoded JS.
  */
-static const char *select_js_file(const char *uri)
-{
-	static const char *allowed[] = {
-		"main.js",
-		"i18n.js",
-		"theme.js",
-		"backup_js.js",
-		"console_js.js",
-		"env_js.js",
-		"uconfig_js.js",
-		"flash_js.js",
-		"settings_js.js",
-		"ubi_js.js",
-		NULL
-	};
-	const char *basename;
-	const char *slash_ptr;
-	size_t basename_len;
-	int allowed_index;
-
-	if (!uri || !uri[0])
-		return "main.js";
-
-	slash_ptr = strrchr(uri, '/');
-	basename = slash_ptr ? slash_ptr + 1 : uri;
-
-	/* strip query/hash if present */
-	{
-		const char *query_ptr = strchr(basename, '?');
-		const char *hash_ptr = strchr(basename, '#');
-		const char *end_ptr = basename + strlen(basename);
-
-		if (query_ptr && query_ptr < end_ptr)
-			end_ptr = query_ptr;
-		if (hash_ptr && hash_ptr < end_ptr)
-			end_ptr = hash_ptr;
-
-		basename_len = end_ptr - basename;
-	}
-	if (basename_len == 0)
-		return "main.js";
-
-	for (allowed_index = 0; allowed[allowed_index]; allowed_index++) {
-		if (strlen(allowed[allowed_index]) == basename_len &&
-			strncmp(allowed[allowed_index], basename, basename_len) == 0)
-			return allowed[allowed_index];
-	}
-
-	return "main.js";
-}
-
 void js_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response)
 {
-	if (status == HTTP_CB_NEW) {
-		const char *uri = request && request->urih ? request->urih->uri : NULL;
-		const char *file = select_js_file(uri);
+	if (status != HTTP_CB_NEW)
+		return;
 
-		if (failsafe_output_file(response, file, "text/javascript")) {
-			/* requested JS not embedded: serve 404 page instead of
-			 * a plain-text error masquerading as gzip-encoded JS */
-			not_found_handler(status, request, response);
-			return;
-		}
-	}
+	if (failsafe_output_file(response, request->urih->uri + 1,
+				 "text/javascript"))
+		not_found_handler(status, request, response);
 }
 
 void html_handler(enum httpd_uri_handler_status status,
@@ -588,8 +762,13 @@ void html_handler(enum httpd_uri_handler_status status,
 	if (status != HTTP_CB_NEW)
 		return;
 
-	if (failsafe_output_file(response, request->urih->uri + 1, "text/html"))
+	if (failsafe_output_file(response, request->urih->uri + 1, "text/html")) {
 		not_found_handler(status, request, response);
+		return;
+	}
+
+	failsafe_log(FAILSAFE_LOG_INFO, "httpd", "html.loaded",
+		     "Served HTML resource %s", request->urih->uri);
 }
 
 /* ------------------------------------------------------------------ */
@@ -598,34 +777,17 @@ void html_handler(enum httpd_uri_handler_status status,
 
 void misc_register_handlers(struct httpd_instance *inst)
 {
+	/* Entry points and endpoints.  The pages, their scripts and the
+	 * static resources are registered by the inventory (pages.c). */
 	httpd_register_uri_handler(inst, "/", &index_handler, NULL);
-	httpd_register_uri_handler(inst, "/bl2.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/booting.html", &html_handler, NULL);
 	httpd_register_uri_handler(inst, "/cgi-bin/luci", &index_handler, NULL);
 	httpd_register_uri_handler(inst, "/cgi-bin/luci/", &index_handler, NULL);
-	httpd_register_uri_handler(inst, "/fail.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/flashing.html", &html_handler, NULL);
-#ifdef CONFIG_WEBUI_FAILSAFE_GPT
-	httpd_register_uri_handler(inst, "/gpt.html", &html_handler, NULL);
-#endif
-	httpd_register_uri_handler(inst, "/initramfs.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/main.js", &js_handler, NULL);
-	httpd_register_uri_handler(inst, "/style.css", &style_handler, NULL);
-	httpd_register_uri_handler(inst, "/webfonts/fa-solid-ui.woff2", &font_handler, NULL);
-	httpd_register_uri_handler(inst, "/uboot.html", &html_handler, NULL);
 	httpd_register_uri_handler(inst, "/version", &version_handler, NULL);
 	httpd_register_uri_handler(inst, "", &not_found_handler, NULL);
 	httpd_register_uri_handler(inst, "/reboot", &reboot_handler, NULL);
 	httpd_register_uri_handler(inst, "/reboot-failsafe", &reboot_failsafe_handler, NULL);
-	httpd_register_uri_handler(inst, "/reboot.html", &html_handler, NULL);
+	httpd_register_uri_handler(inst, "/boot", &boot_system_handler, NULL);
 	httpd_register_uri_handler(inst, "/sysinfo", &sysinfo_handler, NULL);
-#ifdef CONFIG_WEBUI_FAILSAFE_I18N
-	httpd_register_uri_handler(inst, "/i18n.js", &js_handler, NULL);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_SIMG
-	httpd_register_uri_handler(inst, "/simg.html", &html_handler, NULL);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_FACTORY
-	httpd_register_uri_handler(inst, "/factory.html", &html_handler, NULL);
-#endif
+	httpd_register_uri_handler(inst, "/buttons", &buttons_handler,
+				   NULL);
 }

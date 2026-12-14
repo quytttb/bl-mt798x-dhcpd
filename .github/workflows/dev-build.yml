@@ -1,0 +1,35 @@
+name: Dev Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Makefile"
+      - "Kconfig"
+      - "build.sh"
+      - "compile_atf.sh"
+      - "depends/**"
+      - "atf-20240117-bacca82a8/**"
+      - "atf-20250711/**"
+      - "atf-20260123/**"
+      - "uboot-mtk-20250711/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-viettel:
+    # Avoid rebuilding for the release commit; release tags use Build Release.
+    # workflow_dispatch has no head_commit, so allow it explicitly.
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, 'chore(release):')
+    uses: ./.github/workflows/build-bootloaders.yml
+    with:
+      bootloader_version: SP2
+      artifact_name: mt7981-viettel-dev-${{ github.sha }}
+      retention_days: 7

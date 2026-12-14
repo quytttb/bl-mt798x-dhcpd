@@ -28,8 +28,8 @@ int mtd_read_skip_bad(struct mtd_info *mtd, u64 offset, size_t size,
 /**
  * mtd_io_yield() - optional idle hook between erase/write blocks
  *
- * Failsafe httpd overrides this to pump eth_rx/TCP so a long firmware
- * flash does not stall the browser waiting on /result.
+ * Failsafe overrides this to service the scheduler without dispatching
+ * network callbacks during an MTD operation.
  */
 void mtd_io_yield(void);
 

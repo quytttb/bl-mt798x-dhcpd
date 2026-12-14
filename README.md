@@ -1,6 +1,6 @@
 # U-Boot DHCPD cho Keenetic NR3053
 
-Nhánh `keenetic-nr3053-mod` chứa bootloader cho **Keenetic NR3053** (MediaTek MT7981), dựa trên `bl-mt798x-dhcpd` và có các điều chỉnh dành riêng cho luồng boot của KeeneticOS.
+Nhánh này chứa bootloader cho **Keenetic NR3053** (MediaTek MT7981), dựa trên `bl-mt798x-dhcpd` và có các điều chỉnh dành riêng cho luồng boot của KeeneticOS.
 
 Đây không phải tree ImmortalWrt. Các board Viettel `viettel_*` và boot flow ImmortalWrt được duy trì ở nhánh `main` của fork.
 
@@ -12,9 +12,9 @@ Nhánh `keenetic-nr3053-mod` chứa bootloader cho **Keenetic NR3053** (MediaTek
 | --- | --- |
 | Board | Keenetic NR3053 |
 | SoC | MediaTek MT7981 |
-| Phiên bản build | `SP1` — TF-A `20241017-bacca82a8`, U-Boot `20250711` |
+| Phiên bản build | `SP1` — `atf-20240117-bacca82a8`, U-Boot `20250711` |
 | Storage | SPI-NAND với NMBM |
-| Giao diện failsafe | Bootstrap, i18n, web terminal, backup, flash editor và U-Config |
+| Giao diện failsafe | Keenetic Boot (Bootstrap), tiếng Việt, nhật ký, web terminal, sao lưu, flash editor và U-Config |
 
 Các thay đổi riêng của nhánh gồm DTS/defconfig NR3053, provision U-Config, giao diện Keenetic, logo, i18n và kiểu dáng web UI.
 
@@ -61,14 +61,15 @@ make BOARD=keenetic_nr3053 VERSION=SP1 VARIANT=default BUILD_LOG=y
 
 Kết quả nằm trong `output/`:
 
-- `fip-mt7981_keenetic_nr3053_*.bin`: FIP chứa BL31 và U-Boot.
-- `bl2-mt7981_keenetic_nr3053_*.img`: BL2/preloader, nếu board cho phép xuất BL2.
+- `fip-mt7981-keenetic_nr3053-SP1.bin`: FIP chứa BL31 và U-Boot.
+- `bl2-mt7981_keenetic_nr3053_SP1.img`: BL2/preloader, nếu board cho phép xuất BL2.
 - `build-keenetic_nr3053-SP1-default.log`: log build khi dùng `BUILD_LOG=y`.
 
-Tên file có MD5 để nhận diện build. Nên tự tạo SHA-256 trước khi nạp:
+Dev Build và Build Release của fork vẫn đóng gói các board `viettel_*` với `SP2`, không phải bộ ảnh Keenetic `SP1`. Nên tự tạo SHA-256 cho các ảnh Keenetic trước khi nạp:
 
 ```bash
-(cd output && sha256sum * > sha256sums)
+(cd output && sha256sum fip-mt7981-keenetic_nr3053-SP1.bin \
+    bl2-mt7981_keenetic_nr3053_SP1.img > sha256sums)
 ```
 
 Kiểm tra board khả dụng:
@@ -92,7 +93,8 @@ Web UI failsafe của NR3053 cung cấp:
 - Sao lưu flash, flash editor và web terminal.
 - Quản lý trạng thái/cấp phát U-Config của Keenetic qua trang riêng.
 - Nút failsafe, DHCP/DNS và các thiết lập mạng cơ bản.
-- Giao diện, logo và bản dịch riêng cho Keenetic.
+- Giao diện và logo Keenetic. Trong **Cài đặt**, chọn **Tiếng Việt** hoặc để **Mặc định** để dùng ngôn ngữ trình duyệt. Lựa chọn này được lưu trong trình duyệt.
+- Ngăn **Nhật ký** hiển thị sự kiện của phiên failsafe. Nội dung chẩn đoán do U-Boot phát ra có thể vẫn là tiếng Anh.
 
 Trình sửa environment chung bị tắt có chủ đích: biến environment U-Boot không cấu hình KeeneticOS/U-Config. Tương tự, upload Factory qua web UI bị tắt để tránh ghi nhầm dữ liệu hiệu chuẩn; chỉ khôi phục Factory bằng quy trình đã xác minh qua Flash Editor hoặc UART.
 
@@ -108,14 +110,14 @@ Không chia sẻ, commit hoặc công bố dữ liệu U-Config, MAC address, se
 
 ## Đồng bộ upstream
 
-Nhánh này được đồng bộ từ `upstream/master` theo merge, không rebase public history. Khi cập nhật upstream, giữ các thành phần riêng của Keenetic:
+Đồng bộ qua merge từ `main` của fork để giữ bản vá Viettel và các cập nhật upstream. Khi cập nhật, giữ các thành phần riêng của Keenetic:
 
 - `mt7981-keenetic_nr3053.dts` và các defconfig `keenetic_nr3053`.
 - `nr3053_uconfig.c`, module U-Config và Kconfig liên quan.
-- Asset/UI Keenetic: i18n, logo, `style.css`, `main.js`, `uconfig.html` và `uconfig_js.js`.
+- Asset/UI Keenetic trong `failsafe/embedded/fsdata-bootstrap/`: i18n, logo, `style.css`, `main.js`, `uconfig.html` và `uconfig_js.js`.
 - Các thay đổi bootmenu, raw FIT và provisioning của NR3053.
 
-Các file thường cần review thủ công khi merge gồm `build.sh`, `failsafe/Kconfig`, `failsafe_core.c`, `settings.html` và `i18n.js`, vì upstream cũng thay đổi chúng. Ưu tiên ghép cả tính năng upstream lẫn mod/UI Keenetic, không chọn một phía để ghi đè toàn bộ.
+Khi merge, kiểm tra `failsafe/Kconfig`, `failsafe/pages.c`, `failsafe/modules/` và các tệp giao diện. Khai báo trang U-Config, API và tài nguyên nhúng phải cùng điều kiện Kconfig; giữ các khóa bản dịch tiếng Việt khi upstream thêm chuỗi.
 
 ## Ghi công
 

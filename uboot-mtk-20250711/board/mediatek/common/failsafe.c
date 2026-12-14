@@ -13,11 +13,13 @@
 #include <linux/string.h>
 #include <asm/global_data.h>
 #include <failsafe/fw_type.h>
+#include <failsafe/error.h>
+#include <failsafe/internal.h>
 #ifdef CONFIG_CMD_GL_BTN
 #include <glbtn.h>
 #endif
 #include "upgrade_helper.h"
-#include "colored_print.h"
+#include <failsafe/cprint.h>
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -48,7 +50,7 @@ static const struct data_part_entry *find_part(const struct data_part_entry *par
 			return &parts[i];
 	}
 
-	cprintln(ERROR, "*** Invalid upgrading part! ***");
+	failsafe_error(-EINVAL, "Invalid upgrading part");
 
 	return NULL;
 }
@@ -68,7 +70,7 @@ int failsafe_validate_image(const void *data, size_t size, failsafe_fw_t fw)
 
 	if (!upgrade_parts || !num_parts) {
 		printf("mtkupgrade is not configured!\n");
-		return -ENOSYS;
+		return failsafe_error(-ENOSYS, "mtkupgrade is not configured");
 	}
 
 	dpe = find_part(upgrade_parts, num_parts, fw_to_part_name(fw));
@@ -88,10 +90,16 @@ int failsafe_validate_image(const void *data, size_t size, failsafe_fw_t fw)
 		dpe = find_part(upgrade_parts, num_parts, "bl");
 #endif
 	if (!dpe)
-		return -ENODEV;
+		return failsafe_error(-ENODEV, "no data partition for '%s'",
+				      fw_to_part_name(fw));
 
-	if (dpe->validate)
-		return dpe->validate(dpe->priv, dpe, data, size);
+	if (dpe->validate) {
+		int ret = dpe->validate(dpe->priv, dpe, data, size);
+
+		if (ret)
+			return failsafe_error(ret,
+				"'%s' image validation FAILED", dpe->name);
+	}
 
 	return 0;
 }
@@ -105,8 +113,10 @@ int failsafe_write_image(const void *data, size_t size, failsafe_fw_t fw)
 	board_upgrade_data_parts(&upgrade_parts, &num_parts);
 
 	if (!upgrade_parts || !num_parts) {
+		failsafe_log(FAILSAFE_LOG_ERROR, "upgrade", "partition.unavailable",
+			     "No upgrade partitions configured for this board");
 		printf("mtkupgrade is not configured!\n");
-		return -ENOSYS;
+		return failsafe_error(-ENOSYS, "mtkupgrade is not configured");
 	}
 
 	dpe = find_part(upgrade_parts, num_parts, fw_to_part_name(fw));
@@ -125,8 +135,13 @@ int failsafe_write_image(const void *data, size_t size, failsafe_fw_t fw)
 	if (!dpe && fw == FW_TYPE_FIP)
 		dpe = find_part(upgrade_parts, num_parts, "bl");
 #endif
-	if (!dpe)
-		return -ENODEV;
+	if (!dpe) {
+		failsafe_log(FAILSAFE_LOG_ERROR, "upgrade", "partition.not_found",
+			     "No partition for image type %d ('%s')",
+			     (int)fw, fw_to_part_name(fw));
+		return failsafe_error(-ENODEV, "no data partition for '%s'",
+				      fw_to_part_name(fw));
+	}
 
 #ifdef CONFIG_CMD_GL_BTN
 	led_control("led", "system_led", "off");
@@ -138,20 +153,36 @@ int failsafe_write_image(const void *data, size_t size, failsafe_fw_t fw)
 		 size, size, (ulong)data);
 	printf("\n");
 
+	failsafe_log(FAILSAFE_LOG_INFO, "upgrade", "partition.selected",
+		     "Selected partition '%s' for image type %d (%zu bytes)",
+		     dpe->name, (int)fw, size);
+
 	ret = dpe->write(dpe->priv, dpe, data, size);
 #ifdef CONFIG_CMD_GL_BTN
 	led_control("ledblink", "blink_led", "0");
 	led_control("led", "system_led", "on");
 #endif
-	if (ret)
-		return ret;
+	if (ret) {
+		failsafe_log(FAILSAFE_LOG_ERROR, "upgrade", "partition.write_failed",
+			     "Write to partition '%s' failed (code %d)",
+			     dpe->name, ret);
+		return failsafe_error(ret, "'%s' image write FAILED", dpe->name);
+	}
+
+	failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade", "partition.write_completed",
+		     "Wrote %zu bytes to partition '%s'", size, dpe->name);
 
 	printf("\n");
 	cprintln(PROMPT, "*** %s upgrade completed! ***", dpe->name);
 	printf("\n");
 
-	if (dpe->do_post_action)
+	if (dpe->do_post_action) {
+		failsafe_log(FAILSAFE_LOG_INFO, "upgrade", "post_action.started",
+			     "Running post-upgrade action for '%s'", dpe->name);
 		dpe->do_post_action(dpe->priv, dpe, data, size);
+		failsafe_log(FAILSAFE_LOG_SUCCESS, "upgrade", "post_action.completed",
+			     "Post-upgrade action for '%s' completed", dpe->name);
+	}
 
 	return 0;
 }

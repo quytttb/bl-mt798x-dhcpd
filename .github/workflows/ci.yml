@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check shell syntax
+        run: |
+          set -euo pipefail
+          sh -n build.sh
+          for f in compile_atf.sh generate_gpt.sh mk_simg.sh mtmips.sh openwrt-gpt.sh \
+            scripts/generate-changelog.sh; do
+            bash -n "$f"
+          done
+
+      - name: Check embedded WebUI scripts
+        run: |
+          set -euo pipefail
+          while IFS= read -r f; do
+            node --check "$f"
+          done < <(find uboot-mtk-20250711/failsafe/embedded \
+            -name node_modules -prune -o -name '*.js' -print | sort)
+
+      - name: Check workflow YAML
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |f| YAML.load_file(f) }'
+
+      - name: Check for merge conflict markers
+        run: |
+          set -euo pipefail
+          if git grep -nE '^(<<<<<<< |>>>>>>> )' -- .; then
+            echo '::error::Merge conflict markers found'
+            exit 1
+          fi

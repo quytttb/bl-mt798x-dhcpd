@@ -1,0 +1,10 @@
+* -text
+*.patch whitespace=-indent-with-non-tab,-space-before-tab,-tab-in-indent,-trailing-space
+*.dts text eol=lf
+*.dts[io] text eol=lf
+
+# Fork-specific files: always keep fork version while merging upstream.
+.github/workflows/build-release.yml merge=ours
+.github/workflows/dev-build.yml merge=ours
+README.md merge=ours
+build.sh merge=ours

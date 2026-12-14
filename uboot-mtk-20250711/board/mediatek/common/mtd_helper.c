@@ -25,7 +25,7 @@
 #include "image_helper.h"
 #include "upgrade_helper.h"
 #include "boot_helper.h"
-#include "colored_print.h"
+#include <failsafe/cprint.h>
 #include "verify_helper.h"
 #include "mtd_helper.h"
 #include "dual_boot.h"
@@ -234,7 +234,6 @@ int mtd_erase_skip_bad(struct mtd_info *mtd, u64 offset, u64 size,
 		if (erasedsize)
 			*erasedsize += mtd->erasesize;
 
-		/* Keep Web failsafe TCP alive during long NAND erase. */
 		mtd_io_yield();
 	}
 
@@ -416,7 +415,6 @@ int mtd_write_skip_bad(struct mtd_info *mtd, u64 offset, size_t size,
 		if (writtensize)
 			*writtensize += ops.retlen;
 
-		/* Keep Web failsafe TCP alive during long NAND write. */
 		mtd_io_yield();
 	}
 

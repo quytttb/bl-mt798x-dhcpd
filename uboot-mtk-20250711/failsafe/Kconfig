@@ -2,25 +2,27 @@
 # Failsafe Web UI
 #
 
-config WEBUI_FAILSAFE
+menuconfig WEBUI_FAILSAFE
 	bool "Enable Failsafe Web UI"
 	select MTK_TCP
 	select MTK_HTTPD
 	select MTK_DHCPD
 	select MTK_DNSD
+	select MTK_NET_ABORT
 	default n
 	help
 	  Enable Web based failsafe UI
 
+if WEBUI_FAILSAFE
+
 choice
 	prompt "Failsafe Web UI style"
 	default WEBUI_FAILSAFE_UI_BOOTSTRAP
-	depends on WEBUI_FAILSAFE
 	help
 	  Select which UI resources to embed for failsafe Web UI.
 
 config WEBUI_FAILSAFE_UI_BOOTSTRAP
-	bool "New UI (fsdata)"
+	bool "Bootstrap UI (fsdata)"
 
 config WEBUI_FAILSAFE_UI_MTK
 	bool "MTK UI (fsdata_mtk)"
@@ -30,20 +32,15 @@ config WEBUI_FAILSAFE_UI_GL
 
 endchoice
 
-config WEBUI_FAILSAFE_I18N
-	bool "Enable i18n dictionary (fsdata)"
+config WEBUI_FAILSAFE_LOG
+	bool "Enable failsafe operation log"
 	default y
 	depends on WEBUI_FAILSAFE_UI_BOOTSTRAP
 	help
-	  Enable i18n dictionary resources for the new failsafe Web UI.
-	  When disabled, i18n.js will not be embedded or served.
-
-config WEBUI_FAILSAFE_ADVANCED
-	bool "Enable advanced features"
-	default y
-	depends on WEBUI_FAILSAFE
-	help
-	  Enable advanced features in the failsafe Web UI.
+	  Enable the shared failsafe operation log backend and HTTP API. The
+	  bounded event buffer records actions and HTML page requests in RAM.
+	  A theme must provide its own UI integration; the Bootstrap theme
+	  currently supports this option.
 
 config WEBUI_FAILSAFE_BUILD_VARIANT
 	string "Failsafe build variant tag"
@@ -52,33 +49,53 @@ config WEBUI_FAILSAFE_BUILD_VARIANT
 	help
 	  Optional build variant string shown in failsafe sysinfo.
 
-config WEBUI_FAILSAFE_FACTORY
-	bool "Enable Factory upgrade (DANGEROUS)"
+config WEBUI_FAILSAFE_I18N
+	bool "Enable I18N dictionary (fsdata)"
 	default y
-	depends on WEBUI_FAILSAFE_ADVANCED
+	depends on WEBUI_FAILSAFE_UI_BOOTSTRAP
 	help
-	  Enable Factory partition upgrade in the failsafe Web UI.
-	  This is an advanced feature and should be used with care.
+	  Enable i18n dictionary resources for the new failsafe Web UI.
+	  When disabled, i18n.js will not be embedded or served.
 
-config WEBUI_FAILSAFE_SIMG
-	bool "Enable Single Image upgrade (DANGEROUS)"
-	default n
-	depends on WEBUI_FAILSAFE_ADVANCED
+config WEBUI_FAILSAFE_GPT
+	bool "Enable GPT partition table update"
+	default y if MTK_BOOTMENU_MMC
+	depends on MTK_BOOTMENU_MMC
 	help
-	  Enable Single Image (ROM dump) upgrade in the failsafe Web UI.
-	  This is a very dangerous feature and may brick the device.
+	  Enable GPT partition table update in the failsafe Web UI.
+	  This allows update of the GPT partition table from a file upload.
+
+	  WARNING: This is a dangerous feature and may brick the device.
+
+config WEBUI_FAILSAFE_ADVANCED
+	bool "Enable advanced features"
+	default y
+	depends on WEBUI_FAILSAFE
+	help
+	  Enable advanced features in the failsafe Web UI.
+
+if WEBUI_FAILSAFE_ADVANCED
 
 config WEBUI_FAILSAFE_BACKUP
 	bool "Enable backup download"
 	default y
-	depends on WEBUI_FAILSAFE_ADVANCED
 	help
 	  Enable backup download functionality in the failsafe Web UI.
 
+config WEBUI_FAILSAFE_FLASH
+	bool "Enable flash editor"
+	default y
+	depends on WEBUI_FAILSAFE_BACKUP
+	help
+	  Enable flash editor in the failsafe Web UI for reading/writing
+	  arbitrary storage ranges and restoring backup files.
+
+	  WARNING: This is a dangerous feature and may brick the device.
+
 config WEBUI_FAILSAFE_NAND_RAW
-	bool "Enable NAND raw/OOB backup and flash (DANGEROUS)"
+	bool "Enable NAND raw/OOB backup and flash"
 	default n
-	depends on WEBUI_FAILSAFE_ADVANCED && MTD
+	depends on MTD && WEBUI_FAILSAFE_FLASH
 	help
 	  Enable NAND raw mode in backup and flash editor that reads/writes
 	  pages including OOB (Out-Of-Band) spare area data via MTD_OPS_RAW.
@@ -88,30 +105,23 @@ config WEBUI_FAILSAFE_NAND_RAW
 	  WARNING: Raw mode requires significantly more memory (page_size +
 	  oob_size per page) and is only available on NAND flash devices.
 
-config WEBUI_FAILSAFE_FLASH
-	bool "Enable flash editor (DANGEROUS)"
+config WEBUI_FAILSAFE_CONSOLE
+	bool "Enable Web console"
+	select CONSOLE_RECORD
 	default y
-	depends on WEBUI_FAILSAFE_BACKUP
 	help
-	  Enable flash editor in the failsafe Web UI for reading/writing
-	  arbitrary storage ranges and restoring backup files.
+	  Enable a simple web console (web terminal) in the failsafe Web UI.
+	  This allows running U-Boot commands from a browser without TTL.
 
-	  WARNING: This is a dangerous feature and may brick the device.
+	  WARNING: This is effectively remote code execution (RCE) over the network.
+	  Do NOT enable on untrusted networks.
 
-config WEBUI_FAILSAFE_GPT
-	bool "Enable GPT partition table update"
-	default y if MTK_BOOTMENU_MMC
-	depends on WEBUI_FAILSAFE && MTK_BOOTMENU_MMC
-	help
-	  Enable GPT partition table update in the failsafe Web UI.
-	  This allows update of the GPT partition table from a file upload.
-
-	  WARNING: This is a dangerous feature and may brick the device.
+	  Optional hardening:
+	  - Set env var 'failsafe_console_token' to require a token in requests.
 
 config WEBUI_FAILSAFE_ENV
-	bool "Enable U-Boot environment management (DANGEROUS)"
+	bool "Enable U-Boot environment management"
 	default y
-	depends on WEBUI_FAILSAFE_ADVANCED
 	help
 	  Enable the environment API used by the failsafe settings and optional
 	  generic environment editor.
@@ -167,26 +177,32 @@ config WEBUI_FAILSAFE_ENV_DEFAULT_GLBTN_KEY
 	  (Reset GPIO1 + WPS GPIO0, ACTIVE_LOW) if those vars do not exist.
 	  Existing values are never overwritten.
 
+config WEBUI_FAILSAFE_FACTORY
+	bool "Enable RF-EEPROM upgrade"
+	default y
+	help
+	  Enable Factory partition upgrade in the failsafe Web UI.
+	  This is an advanced feature and should be used with care.
+
+	  Disable it on Keenetic bootloaders: the Factory partition holds the
+	  RF calibration data and is not restored from the Web UI there.
+
+config WEBUI_FAILSAFE_SIMG
+	bool "Enable Single Image upgrade"
+	default n
+	help
+	  Enable Single Image (ROM dump) upgrade in the failsafe Web UI.
+	  This is a very dangerous feature and may brick the device.
+
 config WEBUI_FAILSAFE_UBI
 	bool "Enable UBI volume management"
 	default n
-	select CMD_UBIFS
-	depends on WEBUI_FAILSAFE_ADVANCED && !MTK_BOOTMENU_MMC
+	depends on MTD && !MTK_BOOTMENU_MMC
+	select CMD_UBI
 	help
 	  Enable UBI volume management in the failsafe Web UI.
 	  This allows managing UBI volumes on NAND flash devices.
 
-config WEBUI_FAILSAFE_CONSOLE
-	bool "Enable failsafe Web console (DANGEROUS)"
-	select CONSOLE_RECORD
-	depends on WEBUI_FAILSAFE_ADVANCED
-	default y
-	help
-	  Enable a simple web console (web terminal) in the failsafe Web UI.
-	  This allows running U-Boot commands from a browser without TTL.
+endif # WEBUI_FAILSAFE_ADVANCED
 
-	  WARNING: This is effectively remote code execution (RCE) over the network.
-	  Do NOT enable on untrusted networks.
-
-	  Optional hardening:
-	  - Set env var 'failsafe_console_token' to require a token in requests.
+endif # WEBUI_FAILSAFE

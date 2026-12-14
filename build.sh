@@ -17,8 +17,6 @@ warn()    { printf "${YELLOW}[WARN]${NC}  %s\n" "$*"; }
 error()   { printf "${RED}[ERROR]${NC} %s\n" "$*"; }
 step()    { printf "\n${BLUE}=== %s ===${NC}\n" "$*"; }
 
-AUTHOR="quytttb"
-
 TOOLCHAIN_ARM=arm-linux-gnueabi-
 TOOLCHAIN_AARCH64=aarch64-linux-gnu-
 
@@ -33,6 +31,9 @@ VERSION=${VERSION:-2025}
 VARIANT=${VARIANT:-default}
 FSTHEME=${FSTHEME:-bootstrap}
 fixedparts=${FIXED_MTDPARTS:-1}
+# Remember the requested value: some variants force fixedparts=0 themselves
+# (ubootmod/ubi/openwrt and EMMC), which must not change artifact naming.
+editable_parts=${FIXED_MTDPARTS:-1}
 multilayout=${MULTI_LAYOUT:-0}
 simg=${SIMG:-0}
 UBIMNG=${UBIMNG:-0}
@@ -254,6 +255,21 @@ UBOOT_CFG_PATH_OPENWRT="$UBOOT_DIR/$CONFIGS_DIR_OPENWRT/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM_MULTILAYOUT="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG_MULTILAYOUT"
 
+# Multi-layout is optional: some boards only provide a single-layout defconfig.
+# If the requested multi-layout config is absent but the single-layout config
+# exists, fall back without prompting. A missing single-layout config is fatal.
+fallback_to_single_layout() {
+	multi_cfg=$1
+	single_cfg=$2
+	if [ ! -f "$single_cfg" ]; then
+		error "Multi layout config $multi_cfg not found, and single-layout config $single_cfg is also missing!"
+		exit 1
+	fi
+	info "Multi layout config $multi_cfg not found, fallback to single-layout: $single_cfg"
+	multilayout=0
+	UBOOT_CFG_PATH=$single_cfg
+}
+
 if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 	ATF_CFG_PATH=$ATF_CFG_PATH_DEFAULT
 	UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
@@ -261,16 +277,7 @@ if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, will fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_MULTILAYOUT" "$UBOOT_CFG_PATH_DEFAULT"
 	fi
 elif [ "$VARIANT" = "ubootmod" ] || [ "$VARIANT" = "UBOOTMOD" ]; then
 	fixedparts=0
@@ -324,16 +331,7 @@ elif [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT" "$UBOOT_CFG_PATH_NONMBM"
 	fi
 else
     error "Unsupported VARIANT. Please specify VARIANT=default/ubootmod/ubi/nonmbm/openwrt."
@@ -460,7 +458,9 @@ step "Copying output files..."
 
 mkdir -p "output"
 if [ -f "$ATF_DIR/build/${SOC}/release/fip.bin" ]; then
-	FIP_NAME="fip-${SOC}_${BOARD}_${VERSION}-${AUTHOR}-dhcpd"
+	# Keep artifact names short and stable. Integrity data belongs in sha256sums,
+	# not in every filename.
+	FIP_NAME="fip-${SOC}-${BOARD}-${VERSION}"
 	if [ "$VARIANT" = "ubootmod" ] || [ "$VARIANT" = "UBOOTMOD" ]; then
 		FIP_NAME="${FIP_NAME}-fit"
 	fi
@@ -473,19 +473,18 @@ if [ -f "$ATF_DIR/build/${SOC}/release/fip.bin" ]; then
 	if [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		FIP_NAME="${FIP_NAME}-nonmbm"
 	fi
-	if [ "$fixedparts" = "1" ]; then
-		FIP_NAME="${FIP_NAME}-fixed-parts"
+	# Fixed mtdparts is the default build, so the default image has no suffix.
+	# An explicitly editable layout is marked so it cannot overwrite a fixed image.
+	if [ "$editable_parts" = "0" ] && { [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; }; then
+		FIP_NAME="${FIP_NAME}-nofixed"
 	fi
 	if [ "$multilayout" = "1" ]; then
-		FIP_NAME="${FIP_NAME}-multi-layout"
+		FIP_NAME="${FIP_NAME}-multi"
 	fi
 	if [ "$FIP_COMPRESS" = "1" ]; then
-		FIP_NAME="${FIP_NAME}-fipc"
+		FIP_NAME="${FIP_NAME}-xz"
 	fi
-	FIP_MD5=$(md5sum "$ATF_DIR/build/${SOC}/release/fip.bin" | awk '{print $1}')
-	FIP_NAME="${FIP_NAME}_md5-${FIP_MD5}"
 	info "fip-${SOC}_${BOARD}_${VERSION}_${VARIANT} build done"
-	info "fip.bin md5sum: $FIP_MD5"
 	info "fip.bin size: $(stat -c%s "$ATF_DIR/build/${SOC}/release/fip.bin") bytes"
 	cp -f "$ATF_DIR/build/${SOC}/release/fip.bin" "output/${FIP_NAME}.bin"
 	info "Output: output/${FIP_NAME}.bin"
@@ -508,10 +507,7 @@ if grep -Eq "(^_|CONFIG_TARGET_ALL_NO_SEC_BOOT=y)" "$ATF_CFG_PATH"; then
 		if [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 			BL2_NAME="${BL2_NAME}-nonmbm"
 		fi
-		BL2_MD5=$(md5sum "$ATF_DIR/build/${SOC}/release/bl2.img" | awk '{print $1}')
-		BL2_NAME="${BL2_NAME}_md5-${BL2_MD5}"
 		info "bl2-${SOC}_${BOARD}_${VERSION}_${VARIANT} build done"
-		info "bl2.img md5sum: $BL2_MD5"
 		info "bl2.img size: $(stat -c%s "$ATF_DIR/build/${SOC}/release/bl2.img") bytes"
 		if [ "$COPY_BL2" = "1" ]; then
 			cp -f "$ATF_DIR/build/${SOC}/release/bl2.img" "output/${BL2_NAME}.img"

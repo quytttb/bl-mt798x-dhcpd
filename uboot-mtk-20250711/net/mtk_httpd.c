@@ -161,6 +161,19 @@ void httpd_free_instance(struct httpd_instance *httpd_inst)
 	struct httpd_instance *inst;
 	struct _httpd_uri_handler *u;
 
+	/*
+	 * Connections from an earlier session can still be tracked by the
+	 * TCP stack: stop restarting the web failsafe does not complete a
+	 * FIN handshake, so conn_head keeps them with their per-connection
+	 * data pointing at the uri handlers owned by this instance.
+	 *
+	 * Tear them down *before* the handlers are freed.  Otherwise the
+	 * next session's first packet on such a stale connection runs
+	 * httpd_cleanup()/httpd_rx() against freed uri handlers, which takes
+	 * the whole network stack (and the board) down.
+	 */
+	mtk_tcp_close_conn_by_port(htons(httpd_inst->port));
+
 	mtk_tcp_listen_stop(htons(httpd_inst->port));
 
 	inst = httpd_find_instance(httpd_inst->port);
@@ -365,6 +378,11 @@ static void httpd_print_upload_speed(u32 size, u32 start_time)
 		       (u32)size, elapsed, speed_kibs);
 }
 
+static bool httpd_is_poll_uri(const char *uri)
+{
+	return !strcmp(uri, "/console/poll") || !strcmp(uri, "/logs/poll");
+}
+
 static int httpd_recv_hdr(struct httpd_instance *inst,
 			  struct mtk_tcp_cb_data *cbd)
 {
@@ -446,7 +464,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 		*p = 0;
 
 	/* Reduce console noise for high-frequency polling endpoints */
-	if (strcmp(uri_ptr, "/console/poll"))
+	if (!httpd_is_poll_uri(uri_ptr))
 		debug("%s %s\n", pdata->buf, uri_ptr);
 
 	/* record URI */
@@ -461,7 +479,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			while (*cl_ptr == ' ')
 				cl_ptr++;
 			pdata->payload_size = simple_strtoul(cl_ptr, NULL, 10);
-			if (strcmp(uri_ptr, "/console/poll"))
+			if (!httpd_is_poll_uri(uri_ptr))
 				debug("    Content-Length: %d\n", pdata->payload_size);
 		}
 
@@ -491,7 +509,8 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			}
 
 			pdata->boundary = b_ptr;
-			debug("    Content-Type: boundary=\"%s\"\n", b_ptr);
+			if (!httpd_is_poll_uri(uri_ptr))
+				debug("    Content-Type: boundary=\"%s\"\n", b_ptr);
 		}
 
 		pdata->upload_start_time = get_timer(0);
@@ -524,7 +543,7 @@ static int httpd_recv_hdr(struct httpd_instance *inst,
 			/* upload completed */
 			pdata->upload_ptr[pdata->payload_size] = 0;
 			pdata->status = HTTPD_S_FULL_RCVD;
-			if (strcmp(pdata->uri, "/console/poll"))
+			if (!httpd_is_poll_uri(pdata->uri))
 				httpd_print_upload_speed(pdata->payload_size,
 							pdata->upload_start_time);
 		} else {
@@ -568,7 +587,7 @@ static int httpd_recv_payload(struct httpd_instance *inst,
 		/* remove uploading mark */
 		pdata->is_uploading = 0;
 		is_uploading = 0;
-		if (strcmp(pdata->uri, "/console/poll"))
+		if (!httpd_is_poll_uri(pdata->uri))
 			httpd_print_upload_speed(pdata->payload_size,
 						pdata->upload_start_time);
 		return 0;
@@ -639,7 +658,19 @@ static int httpd_handle_request(struct httpd_instance *inst,
 		return 1;
 	}
 
-	if (req->method == HTTP_POST) {
+	/*
+	 * Splitting the body only makes sense for a multipart/form-data
+	 * request, and its boundary is what httpd_recv_hdr() extracted from
+	 * the Content-Type header.  A POST that carries no body has no
+	 * Content-Type header at all -- that is what a browser sends for
+	 * fetch(url, {method: "POST"}) (Content-Length: 0, nothing else) --
+	 * so pdata->boundary is still NULL here.  There is no form to parse
+	 * then, and dereferencing the boundary takes the whole board down:
+	 * strlen(NULL) walks the low address space until it reaches an
+	 * undecoded bus region (aarch64 reports that as a synchronous
+	 * external abort, with x0 still holding the original NULL).
+	 */
+	if (req->method == HTTP_POST && pdata->boundary) {
 		boundarylen = strlen(pdata->boundary);
 		boundary = malloc(boundarylen + 3);
 		if (!boundary) {

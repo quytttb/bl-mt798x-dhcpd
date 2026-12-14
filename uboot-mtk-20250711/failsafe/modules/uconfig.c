@@ -3,10 +3,12 @@
 
 #include <errno.h>
 #include <malloc.h>
+#include <linux/kernel.h>
+#include <linux/string.h>
 #include <net/mtk_httpd.h>
 #include <nr3053_uconfig.h>
 
-#include "../failsafe_internal.h"
+#include <failsafe/internal.h>
 
 #define UCONFIG_BACKUP_CHUNK	0x10000
 
@@ -294,8 +296,9 @@ static void uconfig_restore_handler(enum httpd_uri_handler_status cb_status,
 
 void uconfig_register_handlers(struct httpd_instance *instance)
 {
-	httpd_register_uri_handler(instance, "/uconfig.html", &html_handler, NULL);
-	httpd_register_uri_handler(instance, "/uconfig_js.js", &js_handler, NULL);
+	/* The page and its script are registered by the page inventory
+	 * (failsafe/pages.c, page id "uconfig"); this module only owns the
+	 * endpoints. */
 	httpd_register_uri_handler(instance, "/uconfig/status",
 				  &uconfig_status_json_handler, NULL);
 	httpd_register_uri_handler(instance, "/uconfig/action",
