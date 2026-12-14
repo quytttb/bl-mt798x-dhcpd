@@ -255,6 +255,21 @@ UBOOT_CFG_PATH_OPENWRT="$UBOOT_DIR/$CONFIGS_DIR_OPENWRT/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG"
 UBOOT_CFG_PATH_NONMBM_MULTILAYOUT="$UBOOT_DIR/$CONFIGS_DIR_NONMBM/$UBOOT_CFG_MULTILAYOUT"
 
+# Multi-layout is optional: some boards only provide a single-layout defconfig.
+# If the requested multi-layout config is absent but the single-layout config
+# exists, fall back without prompting. A missing single-layout config is fatal.
+fallback_to_single_layout() {
+	multi_cfg=$1
+	single_cfg=$2
+	if [ ! -f "$single_cfg" ]; then
+		error "Multi layout config $multi_cfg not found, and single-layout config $single_cfg is also missing!"
+		exit 1
+	fi
+	info "Multi layout config $multi_cfg not found, fallback to single-layout: $single_cfg"
+	multilayout=0
+	UBOOT_CFG_PATH=$single_cfg
+}
+
 if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 	ATF_CFG_PATH=$ATF_CFG_PATH_DEFAULT
 	UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
@@ -262,16 +277,7 @@ if [ "$VARIANT" = "default" ] || [ "$VARIANT" = "DEFAULT" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, will fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_DEFAULT
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_MULTILAYOUT" "$UBOOT_CFG_PATH_DEFAULT"
 	fi
 elif [ "$VARIANT" = "ubootmod" ] || [ "$VARIANT" = "UBOOTMOD" ]; then
 	fixedparts=0
@@ -325,16 +331,7 @@ elif [ "$VARIANT" = "nonmbm" ] || [ "$VARIANT" = "NONMBM" ]; then
 		UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT
 	fi
 	if [ "$multilayout" = "1" ] && [ ! -f "$UBOOT_CFG_PATH" ]; then
-		warn "Multi layout config not found, fallback to single-layout.(Y/n):"
-		if [ "$SILENT" != "Y" ]; then
-			read answer
-		fi
-		if [ "$answer" = "y" ] || [ "$answer" = "Y" ] || [ "$SILENT" = "Y" ]; then
-			multilayout=0
-			UBOOT_CFG_PATH=$UBOOT_CFG_PATH_NONMBM
-		else
-			info "Canceled."
-		fi
+		fallback_to_single_layout "$UBOOT_CFG_PATH_NONMBM_MULTILAYOUT" "$UBOOT_CFG_PATH_NONMBM"
 	fi
 else
     error "Unsupported VARIANT. Please specify VARIANT=default/ubootmod/ubi/nonmbm/openwrt."
