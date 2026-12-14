@@ -116,27 +116,9 @@ int start_web_failsafe(void)
 		return -1;
 	}
 
-	/* Register handlers from each module */
-	misc_register_handlers(inst);
-	upgrade_register_handlers(inst);
-#ifdef CONFIG_WEBUI_FAILSAFE_BACKUP
-	backup_register_handlers(inst);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_FLASH
-	flash_register_handlers(inst);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_ENV
-	env_register_handlers(inst);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_UI_BOOTSTRAP
-	theme_register_handlers(inst);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_UBI
-	ubi_register_handlers(inst);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_CONSOLE
-	console_register_handlers(inst);
-#endif
+	/* Register pages and their module endpoints from the page inventory
+	 * (failsafe/pages.c); this also installs the misc entry points. */
+	failsafe_register_pages(inst);
 
 #ifdef CONFIG_MTK_TELNETD
 	if (IS_ENABLED(CONFIG_MTK_TELNETD)) {
@@ -400,18 +382,26 @@ static int do_httpd(struct cmd_tbl *cmdtp, int flag, int argc,
 	ret = start_web_failsafe();
 
 	if (auto_action_pending) {
-		if (fw_type == FW_TYPE_INITRD)
+		if (fw_type == FW_TYPE_INITRD) {
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.auto.mem",
+				     "Auto memory-boot after upgrade (%zu bytes)",
+				     upload_size);
 			boot_image_from_mem((ulong)upload_data,
 						     upload_size,
 						     (ulong)upload_data);
-		else
+		} else {
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.auto",
+				     "Auto reboot after upgrade");
 			do_reset(NULL, 0, 0, NULL);
+		}
 	} else if (reboot_pending) {
 		/*
 		 * /reboot was answered and its connection is gone; the
 		 * network has been halted by start_web_failsafe(), so it is
 		 * safe to reset now.
 		 */
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.executed",
+			     "Executing reboot now");
 		debug("NOTICE: Rebooting now...\n");
 		do_reset(NULL, 0, 0, NULL);
 	} else if (boot_system_pending) {
@@ -421,6 +411,8 @@ static int do_httpd(struct cmd_tbl *cmdtp, int flag, int argc,
 		 * run the per-board 'bootcmd' (which boots the installed
 		 * firmware) now, outside the TCP callback chain.
 		 */
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.executed",
+			     "Executing 'mtkboardboot' now");
 		debug("NOTICE: Booting system (mtkboardboot)...\n");
 		run_command("mtkboardboot", 0);
 	}

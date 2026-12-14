@@ -21,6 +21,12 @@
 #include <vsprintf.h>
 #include <version_string.h>
 
+#ifdef CONFIG_BUTTON
+#include <button.h>
+#include <dm.h>
+#include <dm/uclass.h>
+#endif
+
 #ifdef CONFIG_MTD
 #include "../../board/mediatek/common/mtd_helper.h"
 #endif
@@ -50,6 +56,129 @@ extern const char *mtd_layout_spi_nand_replace(const char *str, char *buf,
 #ifndef WEBUI_FAILSAFE_GIT_DIRTY
 #define WEBUI_FAILSAFE_GIT_DIRTY 0
 #endif
+
+/* ------------------------------------------------------------------ */
+/*  Button discovery for the glbtn settings (GET /buttons)         */
+/* ------------------------------------------------------------------ */
+
+#ifdef CONFIG_BUTTON
+#define MISC_BUTTON_LABEL_MAX 128
+#define MISC_BUTTONS_JSON_MAX 16384
+
+static bool misc_button_label_valid(const char *label, size_t *len)
+{
+	size_t label_len;
+
+	if (!label || !label[0])
+		return false;
+
+	label_len = strnlen(label, MISC_BUTTON_LABEL_MAX);
+	if (!label_len || label_len >= MISC_BUTTON_LABEL_MAX ||
+	    strchr(label, ','))
+		return false;
+
+	*len = label_len;
+	return true;
+}
+
+static size_t misc_buttons_json_size(void)
+{
+	struct udevice *dev;
+	struct uclass *uc;
+	size_t size = 3;
+
+	uclass_id_foreach_dev(UCLASS_BUTTON, dev, uc) {
+		struct button_uc_plat *plat = dev_get_uclass_plat(dev);
+		size_t label_len;
+
+		if (!plat || !misc_button_label_valid(plat->label, &label_len))
+			continue;
+		if (size > MISC_BUTTONS_JSON_MAX - label_len * 6 - 3)
+			return 0;
+		size += label_len * 6 + 3;
+	}
+
+	return size;
+}
+#endif
+
+void buttons_handler(enum httpd_uri_handler_status status,
+	struct httpd_request *request,
+	struct httpd_response *response)
+{
+	if (status == HTTP_CB_CLOSED) {
+		failsafe_free_session(status, response);
+		return;
+	}
+
+	if (status != HTTP_CB_NEW)
+		return;
+
+	if (!request || request->method != HTTP_GET) {
+		failsafe_http_reply_json(response, 405, "{\"error\":\"method\"}");
+		return;
+	}
+
+#ifdef CONFIG_BUTTON
+	{
+		struct udevice *dev;
+		struct uclass *uc;
+		size_t capacity = misc_buttons_json_size();
+		size_t used = 1;
+		bool first = true;
+		char *out;
+
+		if (!capacity) {
+			failsafe_http_reply_json(response, 500,
+						 "{\"error\":\"too many button labels\"}");
+			return;
+		}
+
+		out = malloc(capacity);
+		if (!out) {
+			failsafe_http_reply_json(response, 500,
+						 "{\"error\":\"out of memory\"}");
+			return;
+		}
+
+		out[0] = '[';
+		uclass_id_foreach_dev(UCLASS_BUTTON, dev, uc) {
+			struct button_uc_plat *plat = dev_get_uclass_plat(dev);
+			char escaped[MISC_BUTTON_LABEL_MAX * 6 + 1];
+			size_t label_len;
+			int n;
+
+			if (!plat ||
+			    !misc_button_label_valid(plat->label, &label_len))
+				continue;
+
+			json_escape(escaped, sizeof(escaped), plat->label);
+			n = snprintf(out + used, capacity - used, "%s\"%s\"",
+				     first ? "" : ",", escaped);
+			if (n < 0 || (size_t)n >= capacity - used) {
+				free(out);
+				failsafe_http_reply_json(response, 500,
+					"{\"error\":\"button list format failed\"}");
+				return;
+			}
+			used += n;
+			first = false;
+		}
+		out[used++] = ']';
+		out[used] = '\0';
+
+		response->status = HTTP_RESP_STD;
+		response->data = out;
+		response->size = used;
+		response->info.code = 200;
+		response->info.connection_close = 1;
+		response->info.content_type = "application/json";
+		response->session_data = out;
+	}
+#else
+	failsafe_http_reply_json(response, 200, "[]");
+#endif
+}
 
 void version_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
@@ -405,11 +534,15 @@ void reboot_handler(enum httpd_uri_handler_status status,
 	if (status == HTTP_CB_NEW) {
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system", "reboot.failed",
+				     "Out of memory handling reboot request");
 			response->info.code = 500;
 			return;
 		}
 
 		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.requested",
+			     "Reboot request accepted");
 
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
@@ -427,8 +560,11 @@ void reboot_handler(enum httpd_uri_handler_status status,
 		 * after the poll loop has exited and the network has been
 		 * halted, i.e. safely outside the TCP callback chain.
 		 */
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.completed",
+				     "Reboot request committed");
+		}
 	}
 }
 
@@ -445,6 +581,9 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 			ret = env_save();
 
 		if (ret) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system",
+				     "reboot.failsafe.failed",
+				     "Failed to set failsafe env (code %d)", ret);
 			response->status = HTTP_RESP_STD;
 			response->data = "failsafe env set failed";
 			response->size = strlen(response->data);
@@ -456,11 +595,16 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system",
+				     "reboot.failsafe.failed",
+				     "Out of memory handling failsafe reboot");
 			response->info.code = 500;
 			return;
 		}
 
 		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "reboot.failsafe.requested",
+			     "Reboot-to-failsafe request accepted");
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
 		response->data = "rebooting to failsafe";
@@ -472,8 +616,12 @@ void reboot_failsafe_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			reboot_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system",
+				     "reboot.failsafe.committed",
+				     "Reboot-to-failsafe request committed");
+		}
 	}
 }
 
@@ -486,6 +634,8 @@ void boot_system_handler(enum httpd_uri_handler_status status,
 	if (status == HTTP_CB_NEW) {
 		st = calloc(1, sizeof(*st));
 		if (!st) {
+			failsafe_log(FAILSAFE_LOG_ERROR, "system", "boot.failed",
+				     "Out of memory handling boot request");
 			response->info.code = 500;
 			return;
 		}
@@ -498,6 +648,8 @@ void boot_system_handler(enum httpd_uri_handler_status status,
 		 * callback chain.
 		 */
 		st->do_reboot = true;
+		failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.requested",
+			     "Boot system request accepted");
 
 		response->session_data = st;
 		response->status = HTTP_RESP_STD;
@@ -510,8 +662,11 @@ void boot_system_handler(enum httpd_uri_handler_status status,
 	}
 
 	if (status == HTTP_CB_CLOSED) {
-		if (reboot_session_take(response))
+		if (reboot_session_take(response)) {
 			boot_system_pending = true;
+			failsafe_log(FAILSAFE_LOG_INFO, "system", "boot.committed",
+				     "Boot system request committed");
+		}
 	}
 }
 
@@ -539,87 +694,34 @@ void index_handler(enum httpd_uri_handler_status status,
 	}
 }
 
-void style_handler(enum httpd_uri_handler_status status,
-			  struct httpd_request *request,
-			  struct httpd_response *response)
+void css_handler(enum httpd_uri_handler_status status,
+		 struct httpd_request *request,
+		 struct httpd_response *response)
 {
-	if (status == HTTP_CB_NEW) {
-		if (failsafe_output_file(response, "style.css", "text/css")) {
-			not_found_handler(status, request, response);
-			return;
-		}
-	}
+	if (status != HTTP_CB_NEW)
+		return;
+
+	if (failsafe_output_file(response, request->urih->uri + 1, "text/css"))
+		not_found_handler(status, request, response);
 }
 
 /*
- * Select JS file name from request URI. If the basename matches a known
- * JavaScript filename, return it; otherwise fall back to "main.js".
+ * A registered JS URI is the name of the embedded asset, so the file is
+ * served straight from the request URI (the handler only runs for a URI
+ * that was registered, see failsafe/pages.c).  A script that was not
+ * embedded for this build - its option is off - is reported as 404 instead
+ * of a plain-text error masquerading as gzip-encoded JS.
  */
-static const char *select_js_file(const char *uri)
-{
-	static const char *allowed[] = {
-		"main.js",
-		"i18n.js",
-		"theme.js",
-		"backup_js.js",
-		"console_js.js",
-		"env_js.js",
-		"flash_js.js",
-		"settings_js.js",
-		"ubi_js.js",
-		NULL
-	};
-	const char *basename;
-	const char *slash_ptr;
-	size_t basename_len;
-	int allowed_index;
-
-	if (!uri || !uri[0])
-		return "main.js";
-
-	slash_ptr = strrchr(uri, '/');
-	basename = slash_ptr ? slash_ptr + 1 : uri;
-
-	/* strip query/hash if present */
-	{
-		const char *query_ptr = strchr(basename, '?');
-		const char *hash_ptr = strchr(basename, '#');
-		const char *end_ptr = basename + strlen(basename);
-
-		if (query_ptr && query_ptr < end_ptr)
-			end_ptr = query_ptr;
-		if (hash_ptr && hash_ptr < end_ptr)
-			end_ptr = hash_ptr;
-
-		basename_len = end_ptr - basename;
-	}
-	if (basename_len == 0)
-		return "main.js";
-
-	for (allowed_index = 0; allowed[allowed_index]; allowed_index++) {
-		if (strlen(allowed[allowed_index]) == basename_len &&
-			strncmp(allowed[allowed_index], basename, basename_len) == 0)
-			return allowed[allowed_index];
-	}
-
-	return "main.js";
-}
-
 void js_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response)
 {
-	if (status == HTTP_CB_NEW) {
-		const char *uri = request && request->urih ? request->urih->uri : NULL;
-		const char *file = select_js_file(uri);
+	if (status != HTTP_CB_NEW)
+		return;
 
-		if (failsafe_output_file(response, file, "text/javascript")) {
-			/* requested JS not embedded: serve 404 page instead of
-			 * a plain-text error masquerading as gzip-encoded JS */
-			not_found_handler(status, request, response);
-			return;
-		}
-	}
+	if (failsafe_output_file(response, request->urih->uri + 1,
+				 "text/javascript"))
+		not_found_handler(status, request, response);
 }
 
 void html_handler(enum httpd_uri_handler_status status,
@@ -629,8 +731,13 @@ void html_handler(enum httpd_uri_handler_status status,
 	if (status != HTTP_CB_NEW)
 		return;
 
-	if (failsafe_output_file(response, request->urih->uri + 1, "text/html"))
+	if (failsafe_output_file(response, request->urih->uri + 1, "text/html")) {
 		not_found_handler(status, request, response);
+		return;
+	}
+
+	failsafe_log(FAILSAFE_LOG_INFO, "httpd", "html.loaded",
+		     "Served HTML resource %s", request->urih->uri);
 }
 
 /* ------------------------------------------------------------------ */
@@ -639,34 +746,17 @@ void html_handler(enum httpd_uri_handler_status status,
 
 void misc_register_handlers(struct httpd_instance *inst)
 {
+	/* Entry points and endpoints.  The pages, their scripts and the
+	 * static resources are registered by the inventory (pages.c). */
 	httpd_register_uri_handler(inst, "/", &index_handler, NULL);
-	httpd_register_uri_handler(inst, "/bl2.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/booting.html", &html_handler, NULL);
 	httpd_register_uri_handler(inst, "/cgi-bin/luci", &index_handler, NULL);
 	httpd_register_uri_handler(inst, "/cgi-bin/luci/", &index_handler, NULL);
-	httpd_register_uri_handler(inst, "/fail.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/flashing.html", &html_handler, NULL);
-#ifdef CONFIG_WEBUI_FAILSAFE_GPT
-	httpd_register_uri_handler(inst, "/gpt.html", &html_handler, NULL);
-#endif
-	httpd_register_uri_handler(inst, "/initramfs.html", &html_handler, NULL);
-	httpd_register_uri_handler(inst, "/main.js", &js_handler, NULL);
-	httpd_register_uri_handler(inst, "/style.css", &style_handler, NULL);
-	httpd_register_uri_handler(inst, "/uboot.html", &html_handler, NULL);
 	httpd_register_uri_handler(inst, "/version", &version_handler, NULL);
 	httpd_register_uri_handler(inst, "", &not_found_handler, NULL);
 	httpd_register_uri_handler(inst, "/reboot", &reboot_handler, NULL);
 	httpd_register_uri_handler(inst, "/reboot-failsafe", &reboot_failsafe_handler, NULL);
 	httpd_register_uri_handler(inst, "/boot", &boot_system_handler, NULL);
-	httpd_register_uri_handler(inst, "/reboot.html", &html_handler, NULL);
 	httpd_register_uri_handler(inst, "/sysinfo", &sysinfo_handler, NULL);
-#ifdef CONFIG_WEBUI_FAILSAFE_I18N
-	httpd_register_uri_handler(inst, "/i18n.js", &js_handler, NULL);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_SIMG
-	httpd_register_uri_handler(inst, "/simg.html", &html_handler, NULL);
-#endif
-#ifdef CONFIG_WEBUI_FAILSAFE_FACTORY
-	httpd_register_uri_handler(inst, "/factory.html", &html_handler, NULL);
-#endif
+	httpd_register_uri_handler(inst, "/buttons", &buttons_handler,
+				   NULL);
 }

@@ -18,6 +18,12 @@
     const MTD_CUSTOM_ROW_ID = "set_mtd_custom_row";
     const MTD_CUSTOM_LABEL = "custom";
     const MTD_CUSTOM_ENV = "mtd_layout_custom";
+    const GLBTN_KEY_ID = "set_glbtn_key";
+    const GLBTN_KEY_ENV = "glbtn_key";
+    const GLBTN_DISABLED_VALUE = "none";
+    const GLBTN_OPTIONS_ID = "set_glbtn_options";
+    const GLBTN_DISCOVERY_STATUS_ID = "set_glbtn_discovery_status";
+    const GLBTN_MAX_KEYS = 8;
 
     let lastEnvSnapshot = {};
     let hasMtdCustomLayout = false;
@@ -47,6 +53,8 @@
             const value = envMap[name];
             node.value = value === undefined ? "" : value;
         }
+        for (const select of document.querySelectorAll("[data-switch-control]"))
+            updateSettingSwitch(select);
     }
 
     function snapshotCurrentValues() {
@@ -70,6 +78,128 @@
         const select = document.getElementById(MTD_SELECT_ID);
         if (!select || select.dataset.mtdbound === "1") return;
         select.dataset.mtdbound = "1";
+    }
+
+    function setGlbtnDiscoveryStatus(message) {
+        const status = document.getElementById(GLBTN_DISCOVERY_STATUS_ID);
+        if (!status) return;
+        status.textContent = message || "";
+        status.hidden = !message;
+    }
+
+    function syncGlbtnKey(input, options) {
+        const selected = Array.from(options.querySelectorAll(
+            'input[type="checkbox"]:checked'))
+            .map((checkbox) => checkbox.value)
+            .join(",");
+        /* All unchecked disables button checking. */
+        input.value = selected || GLBTN_DISABLED_VALUE;
+    }
+
+    async function populateGlbtnButtons() {
+        const input = document.getElementById(GLBTN_KEY_ID);
+        const options = document.getElementById(GLBTN_OPTIONS_ID);
+        const label = document.getElementById("set_glbtn_key_label");
+        if (!input || !options) return;
+
+        options.hidden = true;
+        options.replaceChildren();
+        input.hidden = false;
+        if (label) label.htmlFor = GLBTN_KEY_ID;
+        setGlbtnDiscoveryStatus("");
+
+        try {
+            const response = await fetch("/buttons", {
+                method: "GET",
+                cache: "no-store"
+            });
+            if (!response.ok)
+                throw new Error("HTTP " + response.status);
+
+            const labels = await response.json();
+            if (!Array.isArray(labels) ||
+                labels.some((label) => typeof label !== "string"))
+                throw new Error("Invalid button list");
+
+            const uniqueLabels = [];
+            const seen = new Set();
+            for (const label of labels) {
+                const normalized = label.trim();
+                const key = normalized.toLowerCase();
+                if (!normalized || normalized.includes(",") || seen.has(key))
+                    continue;
+                seen.add(key);
+                uniqueLabels.push(normalized);
+            }
+
+            const rawValue = (input.value || "").trim();
+            const disabled = rawValue.toLowerCase() === GLBTN_DISABLED_VALUE;
+            const selected = new Map();
+            for (const value of (disabled ? "" : rawValue).split(",")) {
+                const label = value.trim();
+                if (label && !selected.has(label.toLowerCase()))
+                    selected.set(label.toLowerCase(), label);
+            }
+            const available = new Set(uniqueLabels.map((label) =>
+                label.toLowerCase()));
+            const savedOnly = Array.from(selected.values()).filter((label) =>
+                !available.has(label.toLowerCase()));
+            const allLabels = uniqueLabels.concat(savedOnly);
+
+            if (!allLabels.length) {
+                setGlbtnDiscoveryStatus(
+                    t("settings.glbtn.discovery_empty",
+                        "No device-tree buttons found. Enter labels manually."));
+                return;
+            }
+
+            for (const label of allLabels) {
+                const item = document.createElement("label");
+                item.className = "glbtn-option";
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.value = label;
+                checkbox.checked = selected.has(label.toLowerCase());
+                checkbox.addEventListener("change", () => {
+                    if (checkbox.checked) {
+                        const checked = Array.from(options.querySelectorAll(
+                            'input[type="checkbox"]:checked'));
+                        if (checked.length > GLBTN_MAX_KEYS) {
+                            checkbox.checked = false;
+                            setGlbtnDiscoveryStatus(t(
+                                "settings.glbtn.max_keys",
+                                "Select up to 8 buttons."));
+                            return;
+                        }
+                    }
+                    setGlbtnDiscoveryStatus("");
+                    syncGlbtnKey(input, options);
+                });
+                const text = document.createElement("span");
+                text.textContent = label;
+                if (savedOnly.includes(label)) {
+                    const saved = document.createElement("span");
+                    saved.className = "glbtn-option-note";
+                    saved.textContent = t("settings.glbtn.saved",
+                        "(saved)");
+                    text.appendChild(saved);
+                }
+                item.append(checkbox, text);
+                options.appendChild(item);
+            }
+
+            if (disabled)
+                setGlbtnDiscoveryStatus(t("settings.glbtn.disabled",
+                    "Button checking is disabled (glbtn_key=none)."));
+            options.hidden = false;
+            input.hidden = true;
+            if (label) label.removeAttribute("for");
+        } catch (error) {
+            setGlbtnDiscoveryStatus(
+                t("settings.glbtn.discovery_error",
+                    "Button discovery failed; enter labels manually.") +
+                " " + (error && error.message ? error.message : String(error)));
+        }
     }
 
     async function populateMtdLayouts() {
@@ -201,6 +331,90 @@
         });
     }
 
+    function updateSettingSwitch(select) {
+        const group = select.nextElementSibling;
+        if (!group || !group.classList.contains("setting-switch")) return;
+
+        const options = Array.from(group.querySelectorAll('[role="radio"]'));
+        let selectedIndex = options.findIndex((option) =>
+            option.dataset.value === select.value);
+        if (selectedIndex < 0)
+            selectedIndex = Math.max(0, Array.from(select.options)
+                .findIndex((option) => option.value === ""));
+
+        group.dataset.value = select.value;
+        group.style.setProperty("--switch-index", String(selectedIndex));
+        options.forEach((option, index) => {
+            const selected = index === selectedIndex;
+            option.setAttribute("aria-checked", String(selected));
+            option.tabIndex = selected ? 0 : -1;
+        });
+    }
+
+    function buildSettingSwitches() {
+        for (const select of document.querySelectorAll(
+            'select[data-type="bool"], #settings_dark_variant')) {
+            if (select.dataset.switchControl === "1") continue;
+
+            const field = select.closest(".field, .control-row");
+            const label = field && field.querySelector("label, [data-i18n]");
+            if (!field || !label) continue;
+
+            const group = document.createElement("div");
+            group.className = "setting-switch";
+            group.setAttribute("role", "radiogroup");
+            group.dataset.optionCount = String(select.options.length);
+            if (!label.id) label.id = `${select.id}_label`;
+            group.setAttribute("aria-labelledby", label.id);
+
+            for (const option of select.options) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "setting-switch-option";
+                button.setAttribute("role", "radio");
+                button.dataset.value = option.value;
+                const translationKey = option.getAttribute("data-i18n");
+                if (translationKey) button.setAttribute("data-i18n", translationKey);
+                button.textContent = option.textContent;
+                button.addEventListener("click", () => {
+                    select.value = option.value;
+                    select.dispatchEvent(new Event("change", { bubbles: true }));
+                    updateSettingSwitch(select);
+                });
+                button.addEventListener("keydown", (event) => {
+                    const current = Array.from(group.querySelectorAll('[role="radio"]'))
+                        .indexOf(button);
+                    let next = current;
+                    if (event.key === "ArrowRight" || event.key === "ArrowDown")
+                        next = (current + 1) % select.options.length;
+                    else if (event.key === "ArrowLeft" || event.key === "ArrowUp")
+                        next = (current + select.options.length - 1) % select.options.length;
+                    else if (event.key === "Home")
+                        next = 0;
+                    else if (event.key === "End")
+                        next = select.options.length - 1;
+                    else
+                        return;
+
+                    event.preventDefault();
+                    const nextButton = group.querySelectorAll('[role="radio"]')[next];
+                    nextButton.focus();
+                    nextButton.click();
+                });
+                group.appendChild(button);
+            }
+
+            field.classList.add(field.classList.contains("field")
+                ? "setting-field"
+                : "setting-control-row");
+            select.dataset.switchControl = "1";
+            select.hidden = true;
+            select.after(group);
+            select.addEventListener("change", () => updateSettingSwitch(select));
+            updateSettingSwitch(select);
+        }
+    }
+
     async function refresh() {
         setStatus(t("env.status.loading", "Loading..."));
         try {
@@ -214,6 +428,7 @@
             hasMtdCustomLayout = Object.prototype.hasOwnProperty.call(envMap, MTD_CUSTOM_ENV) &&
                 (envMap[MTD_CUSTOM_ENV] || "").trim() !== "";
             applyCurrentValues(envMap);
+            await populateGlbtnButtons();
             await populateMtdLayouts();
             lastEnvSnapshot = snapshotCurrentValues();
             syncMtdCustomVisibility();
@@ -245,7 +460,9 @@
 
     async function saveSetting(name, value, previousValue) {
         if (value === previousValue) return false;
-        if (value === "")
+        if (name === GLBTN_KEY_ENV && value === "")
+            await postEnvSet(name, GLBTN_DISABLED_VALUE);
+        else if (value === "")
             await postEnvUnset(name);
         else
             await postEnvSet(name, value);
@@ -289,6 +506,7 @@
     function init() {
         buildAccentControls();
         bindDarkVariantControl();
+        buildSettingSwitches();
         bindNetworkSync();
         bindMtdLayoutChange();
         refresh();
