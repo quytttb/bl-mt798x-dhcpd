@@ -27,6 +27,23 @@ int failsafe_validate_image(const void *data, size_t size,
 int failsafe_write_image(const void *data, size_t size,
 			 failsafe_fw_t fw);
 
+#ifdef CONFIG_WEBUI_FAILSAFE_LOG
+enum failsafe_log_level {
+	FAILSAFE_LOG_DEBUG,
+	FAILSAFE_LOG_INFO,
+	FAILSAFE_LOG_WARN,
+	FAILSAFE_LOG_ERROR,
+	FAILSAFE_LOG_SUCCESS,
+};
+
+void failsafe_log(enum failsafe_log_level level, const char *component,
+		  const char *event, const char *fmt, ...)
+	__attribute__((format(printf, 4, 5)));
+void failsafe_log_register_handlers(struct httpd_instance *inst);
+#else
+#define failsafe_log(...) do { } while (0)
+#endif
+
 /**
  * failsafe_notify_network_cmd_done() - signal that a network command finished
  *
@@ -52,6 +69,9 @@ void version_handler(enum httpd_uri_handler_status status,
 void sysinfo_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response);
+void buttons_handler(enum httpd_uri_handler_status status,
+	struct httpd_request *request,
+	struct httpd_response *response);
 void reboot_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response);
@@ -64,7 +84,7 @@ void not_found_handler(enum httpd_uri_handler_status status,
 void index_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response);
-void style_handler(enum httpd_uri_handler_status status,
+void css_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response);
 void js_handler(enum httpd_uri_handler_status status,
@@ -185,6 +205,20 @@ void ubi_backup_handler(enum httpd_uri_handler_status status,
 	struct httpd_request *request,
 	struct httpd_response *response);
 #endif
+
+/* ------------------------------------------------------------------ */
+/*  Page inventory (pages.c)                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * failsafe_register_pages() - register the pages of the Web UI
+ * @inst: HTTP instance to register the URI handlers on
+ *
+ * Registers every page listed in failsafe_pages[] (its HTML resource and
+ * its page script, if any) plus GET /ui/pages, which reports the page ids
+ * to the Web UI.  See failsafe/pages.c for the table itself.
+ */
+void failsafe_register_pages(struct httpd_instance *inst);
 
 /* ------------------------------------------------------------------ */
 /*  Module registration functions                                      */
