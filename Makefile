@@ -119,7 +119,7 @@ ifeq ($(origin UBIMNG), undefined)
   UBIMNG := $(if $(filter y,$(call config_bool,CONFIG_UBIMNG,n)),1,0)
 endif
 ifeq ($(origin TELNETD), undefined)
-  TELNETD := $(if $(filter y,$(call config_bool,CONFIG_TELNETD,n)),1,0)
+  TELNETD := $(subst y,1,$(subst n,0,$(call config_bool,CONFIG_TELNETD,)))
 endif
 ifeq ($(origin NAND_RAW), undefined)
   NAND_RAW := $(if $(filter y,$(call config_bool,CONFIG_NAND_RAW,n)),1,0)

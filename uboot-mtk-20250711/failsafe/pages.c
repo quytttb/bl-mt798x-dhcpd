@@ -138,8 +138,7 @@ static void pages_handler(enum httpd_uri_handler_status status,
 	if (status != HTTP_CB_NEW)
 		return;
 
-	/* "{\"pages\":[\"chainloader\",...],\"logs\":false}" */
-	size = (int)strlen("{\"pages\":[],\"logs\":false}") +
+	size = (int)strlen("{\"pages\":[],\"logs\":false,\"telnet\":false}") +
 	       (int)ARRAY_SIZE(failsafe_pages) * 20;
 
 	buf = malloc(size);
@@ -157,10 +156,11 @@ static void pages_handler(enum httpd_uri_handler_status status,
 		len = buf_appendf(buf, size, len, "%s\"%s\"",
 				  n++ ? "," : "", failsafe_pages[i].id);
 	}
-	buf_appendf(buf, size, len, "],\"logs\":%s}",
+	buf_appendf(buf, size, len, "],\"logs\":%s,\"telnet\":%s}",
 		    IS_ENABLED(CONFIG_WEBUI_FAILSAFE_LOG) &&
 		    IS_ENABLED(CONFIG_WEBUI_FAILSAFE_UI_BOOTSTRAP) ?
-		    "true" : "false");
+		    "true" : "false",
+		    IS_ENABLED(CONFIG_MTK_TELNETD) ? "true" : "false");
 
 	failsafe_http_reply_json_alloc(response, 200, buf, buf);
 }

@@ -120,20 +120,6 @@ int start_web_failsafe(void)
 	 * (failsafe/pages.c); this also installs the misc entry points. */
 	failsafe_register_pages(inst);
 
-#ifdef CONFIG_MTK_TELNETD
-	if (IS_ENABLED(CONFIG_MTK_TELNETD)) {
-		const char *enable_str = env_get("telnetd_enable");
-		bool enable = true;
-
-		/* Explicitly disabled when telnetd_enable is "0" */
-		if (enable_str && !strcmp(enable_str, "0"))
-			enable = false;
-
-		if (enable)
-			mtk_telnetd_start(mtk_telnetd_env_port("telnet_port", 23));
-	}
-#endif
-
 	{
 		u32 ip = ntohl(net_ip.s_addr);
 
@@ -223,6 +209,30 @@ int start_web_failsafe(void)
 	/* Reset the MTK TCP subsystem */
 	mtk_tcp_start();
 	debug("[FAILSAFE] mtk_tcp_start() done\n");
+
+#ifdef CONFIG_MTK_TELNETD
+	{
+		const char *enable = env_get("telnetd_enable");
+		bool disabled;
+
+		/* Older Settings pages saved the switch under this name. */
+		if (!enable || !*enable)
+			enable = env_get("telnet_enable");
+
+		disabled = enable && (!strcmp(enable, "0") ||
+				      !strcasecmp(enable, "false") ||
+				      !strcasecmp(enable, "no") ||
+				      !strcasecmp(enable, "off"));
+		if (!disabled) {
+			u16 port = mtk_telnetd_env_port("telnet_port", 23);
+			int ret = mtk_telnetd_start(port);
+
+			if (ret && ret != -EALREADY)
+				printf("Failed to start Telnet server on port %d (%d)\n",
+				       port, ret);
+		}
+	}
+#endif
 
 	/*
 	 * Non-blocking poll loop.  We call eth_rx() and
@@ -356,6 +366,9 @@ int start_web_failsafe(void)
 #endif
 #ifdef CONFIG_MTK_DHCPD
 	mtk_dhcpd_stop();
+#endif
+#ifdef CONFIG_MTK_TELNETD
+	mtk_telnetd_stop();
 #endif
 	failsafe_httpd_running = false;
 	mtk_tcp_close_all_conn();
