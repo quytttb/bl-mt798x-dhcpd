@@ -7,113 +7,213 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag (for example v1.0.0)"
+        description: "Release tag (vMAJOR.MINOR.PATCH); created at the selected commit if missing"
         required: true
         type: string
+      rebuild:
+        description: "Ignore the Dev Build artifact and rebuild from the tag"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: build-release-${{ github.ref }}
+  # workflow_dispatch always reports the branch in github.ref, so key on the
+  # requested tag instead to avoid two different releases cancelling each other.
+  group: build-release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # The tag may not exist yet, so this job needs write access to create it.
+    # The Dev Build lookup below still needs actions: read.
     permissions:
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
-      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      sha: ${{ steps.commit.outputs.sha }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
+      dev_run_id: ${{ steps.reuse.outputs.dev_run_id }}
+      dev_run_url: ${{ steps.reuse.outputs.dev_run_url }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: Resolve tag and version
         id: meta
         env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
+            TAG="${INPUT_TAG}"
           else
-            tag="$GITHUB_REF_NAME"
+            TAG="${GITHUB_REF_NAME}"
           fi
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag must use vMAJOR.MINOR.PATCH: $tag" >&2
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag must use vMAJOR.MINOR.PATCH: ${TAG}" >&2
             exit 1
           fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${TAG#v}" >> "${GITHUB_OUTPUT}"
 
-          # Create tag on remote if it does not exist yet
-          if git ls-remote --tags origin "refs/tags/$tag" | grep -q "refs/tags/$tag"; then
-            echo "Tag $tag already exists on remote, skipping creation."
-          else
-            echo "Tag $tag not found on remote. Creating it pointing to HEAD..."
-            git tag "$tag"
-            git push origin "$tag"
+      # Create the tag before the build checkout, as Build Release builds the
+      # tagged commit rather than the branch that triggered the workflow.
+      - name: Ensure release tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; building it."
+            exit 0
           fi
 
-          checkout_ref="$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "checkout_ref=$checkout_ref" >> "$GITHUB_OUTPUT"
+          TAGS="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/v" \
+            --paginate --jq '.[].ref')"
+          LATEST="$(printf '%s\n' "${TAGS}" \
+            | sed 's#^refs/tags/##' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -n1 || true)"
+          if [[ -n "${LATEST}" ]]; then
+            HIGHEST="$(printf '%s\n%s\n' "${LATEST}" "${TAG}" | sort -V | tail -n1)"
+            if [[ "${HIGHEST}" != "${TAG}" ]]; then
+              echo "::error::Tag ${TAG} must be greater than the latest existing tag ${LATEST}." >&2
+              exit 1
+            fi
+          fi
 
-  build-viettel:
-    needs: prepare
-    runs-on: ubuntu-22.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v7
+          echo "Tag ${TAG} does not exist; creating it at ${GITHUB_SHA}."
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${TAG}" \
+            -f sha="${GITHUB_SHA}" >/dev/null
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
 
-      - name: Maximize build disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          sudo docker image prune --all --force 2>/dev/null || true
-          df -h /
+      - name: Resolve commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
-      - name: Install build dependencies
+      # Reuse the Dev Build artifact only when it was built from the exact commit
+      # the release tag points to. The artifact is complete: it contains the FIP,
+      # BL2, RAM-boot BL2, build logs, and sha256sums.
+      - name: Find reusable Dev Build artifact
+        id: reuse
         env:
-          DEBIAN_FRONTEND: noninteractive
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          FORCE_REBUILD: ${{ github.event.inputs.rebuild || 'false' }}
         run: |
-          sudo apt-get -qq update
-          sudo apt-get -qq install $(cat depends/ubuntu-22.04)
+          set -euo pipefail
+          REUSE=false
+          RUN_ID=""
+          RUN_URL=""
 
-      - name: Build release bootloaders
+          if [[ "${FORCE_REBUILD}" != "true" ]]; then
+            ARTIFACT="mt7981-viettel-dev-${SHA}"
+            RUNS="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/dev-build.yml/runs?head_sha=${SHA}&status=success&per_page=20")"
+
+            while read -r ID URL; do
+              [[ -n "${ID}" ]] || continue
+              COUNT="$(gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${ID}/artifacts?per_page=100" \
+                | jq --arg name "${ARTIFACT}" \
+                '[.artifacts[] | select(.name == $name and (.expired | not))] | length')"
+              if [[ "${COUNT}" -gt 0 ]]; then
+                REUSE=true
+                RUN_ID="${ID}"
+                RUN_URL="${URL}"
+                break
+              fi
+            done < <(jq -r '.workflow_runs[] | "\(.id) \(.html_url)"' <<< "${RUNS}")
+          fi
+
+          echo "reuse=${REUSE}" >> "${GITHUB_OUTPUT}"
+          echo "dev_run_id=${RUN_ID}" >> "${GITHUB_OUTPUT}"
+          echo "dev_run_url=${RUN_URL}" >> "${GITHUB_OUTPUT}"
+          if [[ "${REUSE}" == "true" ]]; then
+            echo "Reusing Dev Build run ${RUN_URL}"
+          else
+            echo "No reusable Dev Build artifact for ${SHA}; release will rebuild from tag."
+          fi
+
+  reuse:
+    needs: prepare
+    if: needs.prepare.outputs.reuse == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Download Dev Build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          make BOARD=viettel_32x6 VERSION=SP2 VARIANT=default BUILD_LOG=y
-          make BOARD=viettel_nr3053 VERSION=SP2 VARIANT=default BUILD_LOG=y
-          test "$(find output -maxdepth 1 -type f | wc -l)" -ge 4
-          (cd output && sha256sum * > sha256sums)
+          set -euo pipefail
+          mkdir -p release-assets
+          gh run download "${{ needs.prepare.outputs.dev_run_id }}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name "mt7981-viettel-dev-${{ needs.prepare.outputs.sha }}" \
+            --dir release-assets
 
-      - name: Build RAM-boot BL2 for mtk_uartboot (MT7981 DDR3 BGA)
+      - name: Verify release assets
         run: |
-          VERSION=SP2 ./compile_atf.sh mt7981-ddr3-bga-ram
-          ram_img="$(ls -t output_bl2/bl2-mt7981-ddr3-bga-ram-SP2*.img output_bl2/bl2-mt7981-ddr3-bga-ram-SP2*.bin 2>/dev/null | head -n 1)"
-          test -n "$ram_img"
-          cp -f "$ram_img" "output/bl2-mt7981-ddr3-bga-ram-SP2.${ram_img##*.}"
-          (cd output && sha256sum * > sha256sums)
-          ls -l output/
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum --check --strict sha256sums
+          )
+          for f in \
+            "fip-mt7981-viettel_32x6-SP2.bin" \
+            "bl2-mt7981_viettel_32x6_SP2.img" \
+            "fip-mt7981-viettel_nr3053-SP2.bin" \
+            "bl2-mt7981_viettel_nr3053_SP2.img" \
+            "bl2-mt7981-ddr3-bga-ram-SP2.bin"; do
+            if [ ! -f "release-assets/$f" ]; then
+              echo "::error::Dev Build artifact is missing $f; rerun with rebuild=true."
+              exit 1
+            fi
+          done
+          ls -l release-assets/
 
-      - name: Upload release assets
+      - name: Upload release artifact
         uses: actions/upload-artifact@v7
         with:
           name: mt7981-viettel-${{ needs.prepare.outputs.version }}
-          path: output/
+          path: release-assets/
           if-no-files-found: error
           retention-days: 14
 
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
+    uses: ./.github/workflows/build-bootloaders.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+      bootloader_version: SP2
+      artifact_name: mt7981-viettel-${{ needs.prepare.outputs.version }}
+      retention_days: 14
+
   release:
-    needs: [prepare, build-viettel]
+    needs: [prepare, reuse, build]
+    if: |
+      !cancelled()
+      && needs.prepare.result == 'success'
+      && (needs.reuse.result == 'success' || needs.build.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Download release assets
         uses: actions/download-artifact@v8
@@ -144,4 +244,6 @@ jobs:
             `bl2-mt7981-ddr3-bga-ram-SP2.bin` is the RAM-boot BL2 for mtk_uartboot
             recovery (MT7981 DDR3 BGA; usable for NR3053). It is not flashed;
             load it via UART to boot U-Boot from RAM.
+
+            ${{ needs.prepare.outputs.reuse == 'true' && format('Firmware was reused from the [Dev Build]({0}) for commit `{1}`; only the release metadata was regenerated.', needs.prepare.outputs.dev_run_url, needs.prepare.outputs.sha) || 'Firmware was rebuilt from the release tag.' }}
           files: release-assets/*
