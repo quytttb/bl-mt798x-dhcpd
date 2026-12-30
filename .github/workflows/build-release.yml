@@ -244,7 +244,8 @@ jobs:
           # also carries upstream date tags (2026.07.15-1318-all) that would
           # otherwise become the base of the range.
           PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
-          ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" > changelog.md
+          ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" vi > changelog-vi.md
+          ./scripts/generate-changelog.sh "${PREV}" "${TAG}" "${REPO}" en > changelog-en.md
 
           {
             echo "## MT7981 Viettel ${VERSION}"
@@ -261,6 +262,16 @@ jobs:
             echo "(MT7981 DDR3 BGA; dùng được cho NR3053). Không nạp file này vào flash;"
             echo "hãy nạp qua UART để boot U-Boot từ RAM."
             echo
+            cat changelog-vi.md
+            echo
+            if [ "${REUSED}" = "true" ]; then
+              echo "Firmware được dùng lại từ [Dev Build](${DEV_RUN_URL}) cho commit \`${SHA}\`; chỉ phần metadata của bản phát hành được tạo lại."
+            else
+              echo "Firmware được build lại từ tag phát hành."
+            fi
+            echo
+            echo "---"
+            echo
             echo "**English**"
             echo
             echo "Bootloader build for Viettel VHT-32X6V1 and SDMC NR3053."
@@ -273,15 +284,11 @@ jobs:
             echo "recovery (MT7981 DDR3 BGA; usable for NR3053). It is not flashed;"
             echo "load it via UART to boot U-Boot from RAM."
             echo
-            cat changelog.md
+            cat changelog-en.md
             echo
             if [ "${REUSED}" = "true" ]; then
-              echo "Firmware được dùng lại từ [Dev Build](${DEV_RUN_URL}) cho commit \`${SHA}\`; chỉ phần metadata của bản phát hành được tạo lại."
-              echo
               echo "Firmware was reused from the [Dev Build](${DEV_RUN_URL}) for commit \`${SHA}\`; only the release metadata was regenerated."
             else
-              echo "Firmware được build lại từ tag phát hành."
-              echo
               echo "Firmware was rebuilt from the release tag."
             fi
           } > release-notes.md
