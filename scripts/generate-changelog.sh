@@ -19,7 +19,7 @@ else
 	COMPARE=""
 fi
 
-echo "## Changes"
+echo "## Thay đổi / Changes"
 echo
 
 entries="$(git log --no-merges --format='%h%x09%s' "${RANGE}" | while IFS=$'\t' read -r sha subject; do
@@ -37,10 +37,10 @@ done)"
 if [[ -n "${entries}" ]]; then
 	printf '%s\n' "${entries}"
 else
-	echo "_No user-visible changes._"
+	echo "_Không có thay đổi nào người dùng thấy được._ / _No user-visible changes._"
 fi
 
 if [[ -n "${COMPARE}" && -n "${REPO}" ]]; then
 	echo
-	echo "**Full Changelog**: https://github.com/${REPO}/compare/${COMPARE}"
+	echo "**Toàn bộ thay đổi / Full Changelog**: https://github.com/${REPO}/compare/${COMPARE}"
 fi

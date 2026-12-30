@@ -249,6 +249,20 @@ jobs:
           {
             echo "## MT7981 Viettel ${VERSION}"
             echo
+            echo "**Tiếng Việt**"
+            echo
+            echo "Bootloader cho Viettel VHT-32X6V1 và SDMC NR3053."
+            echo
+            echo "Bản phát hành gồm ảnh FIP và BL2 SP2 (TF-A 20260123) cho cả hai board,"
+            echo "log build và \`sha256sums\`. Chỉ nạp ảnh đúng với model của bạn."
+            echo "Hãy sao lưu toàn bộ flash và phân vùng Factory trước khi cập nhật bootloader."
+            echo
+            echo "\`bl2-mt7981-ddr3-bga-ram-SP2.bin\` là BL2 khởi động từ RAM cho mtk_uartboot"
+            echo "(MT7981 DDR3 BGA; dùng được cho NR3053). Không nạp file này vào flash;"
+            echo "hãy nạp qua UART để boot U-Boot từ RAM."
+            echo
+            echo "**English**"
+            echo
             echo "Bootloader build for Viettel VHT-32X6V1 and SDMC NR3053."
             echo
             echo "The release contains the SP2 (TF-A 20260123) FIP and BL2 images for both boards,"
@@ -262,8 +276,12 @@ jobs:
             cat changelog.md
             echo
             if [ "${REUSED}" = "true" ]; then
+              echo "Firmware được dùng lại từ [Dev Build](${DEV_RUN_URL}) cho commit \`${SHA}\`; chỉ phần metadata của bản phát hành được tạo lại."
+              echo
               echo "Firmware was reused from the [Dev Build](${DEV_RUN_URL}) for commit \`${SHA}\`; only the release metadata was regenerated."
             else
+              echo "Firmware được build lại từ tag phát hành."
+              echo
               echo "Firmware was rebuilt from the release tag."
             fi
           } > release-notes.md
