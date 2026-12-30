@@ -50,7 +50,8 @@ static void gpio_power_clr(void)
 static void led_action_post(void *arg)
 {
 	led_control("ledblink", "blink_led", "0");
-	led_control("led", "blink_led", "on");
+	led_control("led", "blink_led", "off");
+	led_control("led", "system_led", "on");
 }
 
 static int setup_gpio_desc(const char *name, struct gpio_desc *desc, bool active_low)
